@@ -735,6 +735,37 @@ test('rtsp-proxy: 轮询卡顿（采样中断）不当作僵死证据', () => {
     '仅 1 次无增长采样不足以判僵死');
 });
 
+/* ---------------------------------------------------------------- 日志 */
+
+test('logs: 倒序（最新在最上）+ 方括号时间戳按记录块切分', () => {
+  const log = require('../onenvr/app/server/src/util/log');
+  const logDir = path.join(tmp, 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.writeFileSync(path.join(logDir, 'nvr.log'), [
+    '[2026-03-10 10:00:01] [INFO] 第一条',
+    '[2026-03-10 10:00:02] [ERROR] 第二条炸了',
+    '    at foo (a.js:1)',
+    '    at bar (b.js:2)',
+    '[2026-03-10 10:00:03] [INFO] 第三条最新',
+    '',
+  ].join('\n'));
+  log.init(logDir);
+  const api = require('../onenvr/app/server/src/api/monitor');
+  const r = api.readLogs(100);
+  assert.strictEqual(r.total, 5);
+  assert.strictEqual(r.lines.length, 5);
+  assert.ok(r.lines[0].includes('第三条最新'), '最新一条在最上');
+  assert.ok(r.lines[1].includes('第二条炸了'));
+  assert.ok(r.lines[2].includes('at foo'));
+  assert.ok(r.lines[3].includes('at bar'), '块内顺序不变');
+  assert.ok(r.lines[4].includes('第一条'), '最旧在最下');
+  assert.strictEqual(api.splitBlocks(r.lines).length, 3, '带 [ 前缀的时间戳也要能分块');
+  // 尾部切片落在多行块中间：整块丢，不吐半截异常栈
+  const r2 = api.readLogs(2);
+  assert.ok(r2.lines.join('\n').includes('第三条最新'));
+  assert.ok(!r2.lines.join('\n').includes('at bar'));
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {

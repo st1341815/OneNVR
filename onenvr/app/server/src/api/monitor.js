@@ -41,13 +41,17 @@ function audit(ctx, me, action, target, detail) {
 /** 受限用户只能看自己的通道：返回允许的通道号集合，null = 全部 */
 function scope(user) { return access.allowedIdx(user); }
 
+/** 日志行首时间戳：落盘格式是 `[2026-03-10 10:00:01] [INFO] ...`（带方括号），
+ *  【2.1.11】旧正则没带 `[` 可选前缀 → 永远匹配不上 → splitBlocks 把整个尾部当成一个块，
+ *  `.reverse()` 只反转了一个块 = 没反转 → 日志页是正序（最新在最下面）。 */
+const LINE_TS = /^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/;
+
 /** 把日志按「记录块」切分（首行是 YYYY-MM-DD HH:MM:SS），块倒序、块内顺序不变 */
 function splitBlocks(lines) {
   const blocks = [];
   let cur = null;
-  const re = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
   for (const line of lines) {
-    if (re.test(line)) {
+    if (LINE_TS.test(line)) {
       if (cur) blocks.push(cur);
       cur = [line];
     } else if (cur) {
@@ -60,14 +64,17 @@ function splitBlocks(lines) {
   return blocks;
 }
 
-/** 读日志尾部 N 行，按记录块倒序，必要时补到完整块 */
+/** 读日志尾部 N 行，按记录块倒序（最新在最上），必要时补到完整块 */
 function readLogs(n) {
   const file = log.file();
   if (!file || !fs.existsSync(file)) return { lines: [], total: 0 };
   const text = fs.readFileSync(file, 'utf8');
   const all = text.split(/\r?\n/).filter(Boolean);
   const tail = all.slice(-Math.max(n, 1));
-  const blocks = splitBlocks(tail).reverse();
+  const blocks = splitBlocks(tail);
+  // 尾部切片可能落在一个多行块的中间：首块不以时间戳开头 → 别把半截异常栈吐出去
+  if (blocks.length && !LINE_TS.test(blocks[0][0] || '')) blocks.shift();
+  blocks.reverse();
   const out = [];
   for (const b of blocks) {
     if (out.length && out.length + b.length > n) break;
