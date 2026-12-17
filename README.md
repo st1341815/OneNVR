@@ -39,10 +39,10 @@
 
 ## 安装
 
-从 [Releases](../../releases) 下载 `onenvr-<版本>.fpk`，在飞牛应用中心安装，或在目标机：
+从 [Releases](../../releases) 下载 `OneNVR-<版本>.fpk`，在飞牛应用中心安装，或在目标机：
 
 ```bash
-sudo appcenter-cli install-fpk onenvr-2.1.14.fpk --volume-id 1 --yes
+sudo appcenter-cli install-fpk OneNVR-2.1.14.fpk -v 1
 ```
 
 安装后打开 `http://<NAS 地址>:8080`（默认端口 8080，HTTPS 8443、RTSP 8554）。
