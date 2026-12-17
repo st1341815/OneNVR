@@ -3,7 +3,7 @@
 自有内核的网络录像应用（Node.js，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR 录像监控（erm）」迁入的录像监控能力，单个进程、单个界面、单个 fpk。
 
-- 应用名：`onenvr`　版本：`2.1.6`（manifest）
+- 应用名：`onenvr`　版本：`2.1.7`（manifest）
 - 后端：`app/server/src`（纯 Node ≥ 22.5，无需 npm install）
 - 前端：`app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`app/server/media/{ffmpeg,mediamtx}`（**不入库**，见下）

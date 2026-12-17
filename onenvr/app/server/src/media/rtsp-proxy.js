@@ -114,7 +114,17 @@ const SWEEP_MS = 2000;
 // 【0.3.77】用户反馈「断流后要等 10 秒才恢复」。断流后实际有三段等待叠加：
 //   ① 僵死判定 12s；② 重连退避 1.5s 起步、封顶 30s；③ 重连后 35s 启动保护期
 //   （重连路若再次僵死，又要等满 35s）。本版把三段都压到 10s 内：
-const NO_DATA_MS = 5000;             // 连续 5 秒无新字节 = 僵死（原 12s，0.3.76 前为 30s）
+// 【2.1.7】2026-12-18 凌晨 00:23:50 / 00:24:00 三路齐刷刷「拉流僵死」误判复盘：
+//   ① 轮询 3s 一次、阈值只有 5s —— 只要一次 poll 卡顿/失败（事件循环忙、引擎 API 慢），
+//      lastBytesAt 就断更 6s，三路同时被误判僵死。改成「连续 N 次采样无增长」才算数，
+//      并把阈值放回 10s；采样中断（>4.5s）时主动打日志，便于下次直接定位是哪一侧卡。
+//   ② 引擎的 bytesReceived 是**会话级**计数：publisher 重连后归零（实测 61MB → 0）。
+//      旧代码只认 `bytes > lastBytes`，归零后永远「不增长」，于是每次上游断流重连
+//      都会被看门狗再补一刀（00:23:50 重启 → 00:23:52 采到旧会话的大数 → 00:23:53 新会话归零
+//      → 00:24:00 判「8 秒无新数据」再重启）。现在归零即按新会话重算基线。
+const NO_DATA_MS = 10000;            // 连续 10 秒无新字节 = 僵死（2.1.7 由 5s 回调，见上）
+const NO_GROWTH_POLLS = 2;           // 且至少连续 2 次采样（约 3s 一次）都看不到增长
+const POLL_GAP_WARN_MS = 4500;       // 采样间隔超过这个值说明轮询被卡住，不计入僵死判定
 const START_GRACE_MS = 35000;        // 首次启动宽限：首屏协商最坏约 20-30 秒，期间不判僵死
 const RECONNECT_GRACE_MS = 8000;     // 重连后宽限：已成功推流过的路，8s 足够重新出流（原沿用 35s）
 // 【0.3.65】重连退避复位：断流重连成功后，稳定运行这么久就把 restarts 清零，
@@ -303,7 +313,9 @@ function launch(name, url, always) {
     intentional: false, stopping: false, restarts: 0, spawn: null,
     lastActive: 0, startedAt: 0,
     // 【0.3.62】僵死看门狗：引擎累计字节 + 上次看到新字节的时刻
+    // 【2.1.7】noGrowthPolls = 连续多少次采样没看到字节增长；lastNoteAt = 上次采样时刻
     lastBytes: -1, lastBytesAt: 0, hungRestarts: 0,
+    noGrowthPolls: 0, lastNoteAt: 0, sampleGapMs: 0,
     // 【0.3.77】这条路是否曾成功推过流：用于重连后启用短保护期，跨重启保留
     everStreamed: false,
   };
@@ -328,6 +340,7 @@ function launch(name, url, always) {
     // 若沿用旧基线，新流永远「不超过旧值」，看门狗会误判僵死。
     job.lastBytes = -1;
     job.lastBytesAt = Date.now();
+    job.noGrowthPolls = 0;
     let tail = '';
     proc.stderr.on('data', (d) => {
       // 引擎/ffmpeg 报错可能带 RTSP 地址，落日志前一律抹掉账号密码
@@ -410,6 +423,57 @@ function touch(name) {
  * 每 1 秒就会请求一个 TS 分片，天然持续续期，不会被误停。
  * readers 仅保留给 status() 展示，录像路由下面的 always/recording 单独保证。
  */
+/**
+ * 【2.1.7】用一次引擎采样更新某路的字节基线，抽成纯函数便于单测。
+ * 三种情况分开处理：
+ *   - 变大：正常收到数据 → 刷新 lastBytesAt、清空无增长计数、标记曾成功推流
+ *   - 变小：引擎 bytesReceived 是**会话级**计数，publisher 重连即归零（实测 61MB → 0）。
+ *           旧代码只认变大，归零后永远「不增长」→ 每次上游重连都被看门狗补一刀。
+ *           现在按新会话重算基线（新会话建立本身就说明 ffmpeg 在推流）。
+ *   - 不变 / 拿不到：无增长计数 +1，交给 maybeRestartHung 用「连续多次采样」判僵死
+ * @returns {'grow'|'reset'|'flat'|'none'}
+ */
+function trackBytes(j, s, now) {
+  // 采样中断（轮询卡顿、引擎 API 超时）：这次不能当作「无增长」的证据
+  if (j.lastNoteAt && now - j.lastNoteAt > POLL_GAP_WARN_MS) {
+    j.noGrowthPolls = 0;
+    j.sampleGapMs = now - j.lastNoteAt;
+  } else {
+    j.sampleGapMs = 0;
+  }
+  j.lastNoteAt = now;
+
+  if (!(s && Number.isFinite(s.bytes))) {
+    j.noGrowthPolls++;
+    return 'none';
+  }
+  const bytes = Number(s.bytes);
+  if (j.lastBytes < 0) {
+    // 新进程刚起来：先立基线，不据此判「有数据」
+    j.lastBytes = bytes;
+    j.lastBytesAt = now;
+    j.noGrowthPolls = 0;
+    return 'grow';
+  }
+  if (bytes > j.lastBytes) {
+    j.lastBytes = bytes;
+    j.lastBytesAt = now;
+    j.everStreamed = true;
+    j.noGrowthPolls = 0;
+    return 'grow';
+  }
+  if (bytes < j.lastBytes) {
+    // 会话重建：计数归零，按新会话重算基线
+    j.lastBytes = bytes;
+    j.lastBytesAt = now;
+    j.everStreamed = true;
+    j.noGrowthPolls = 0;
+    return 'reset';
+  }
+  j.noGrowthPolls++;
+  return 'flat';
+}
+
 function noteState(map) {
   for (const [name, j] of jobs.entries()) {
     const s = map && map[name];
@@ -417,16 +481,14 @@ function noteState(map) {
     j.recording = !!(s && s.recording);
     // 【0.3.62】记录引擎累计字节。字节数只在「实际收到数据」时增长，是判断
     // ffmpeg 是否真在推流最客观的指标（readers 是滞后计数，不能用来判活）。
-    if (s && Number.isFinite(s.bytes)) {
-      const bytes = Number(s.bytes);
-      if (bytes > j.lastBytes) {
-        j.lastBytes = bytes;
-        j.lastBytesAt = Date.now();
-        j.everStreamed = true;
-      } else if (j.lastBytes < 0) {
-        // 首次拿到基线：记下来，但不要据此判「有数据」，等下一次真正增长
-        j.lastBytes = bytes;
-      }
+    // 【2.1.7】基线维护挪进 trackBytes()，含「计数归零 = 会话重建」与「采样中断」处理。
+    const kind = trackBytes(j, s, Date.now());
+    if (j.sampleGapMs) {
+      log.warn('[rtsp-proxy] ' + name + ' 状态采样中断 ' +
+        Math.round(j.sampleGapMs / 1000) + ' 秒（轮询卡顿或引擎无响应），本次不计入僵死判定');
+    }
+    if (kind === 'reset') {
+      log.info('[rtsp-proxy] ' + name + ' 引擎字节计数归零（推流会话重建），看门狗按新会话重算');
     }
     // 只有录像/常驻路才允许「没起就自动拉起」，否则「全部停止」后
     // 引擎 readers 残留会把刚停的 ffmpeg 又拉回来。
@@ -449,15 +511,19 @@ function maybeRestartHung(name, j, now) {
   const grace = j.everStreamed ? RECONNECT_GRACE_MS : START_GRACE_MS;
   if (now - j.startedAt <= grace) return false;
   if (now - j.lastBytesAt <= NO_DATA_MS) return false;
+  // 【2.1.7】光看「时间过去了多久」不够：轮询本身卡一下也会让 lastBytesAt 断更。
+  // 必须连续多次采样（约 3s 一次）都看不到字节增长，才认定是真僵死。
+  if ((j.noGrowthPolls || 0) < NO_GROWTH_POLLS) return false;
   j.hungRestarts++;
   log.warn('[rtsp-proxy] ' + name + ' 拉流僵死（' + Math.round((now - j.lastBytesAt) / 1000) +
-    ' 秒无新数据，进程仍在），强制重启第 ' + j.hungRestarts + ' 次');
+    ' 秒无新数据，连续 ' + j.noGrowthPolls + ' 次采样无增长，进程仍在），强制重启第 ' + j.hungRestarts + ' 次');
   // 走退出重连：先标记 stopping 让旧 exit 回调不再触发，再 kill，
   // 清掉 stopping 后 schedule 一次，复用现有退避逻辑。
   stopProc(j);
   j.stopping = false;
   j.lastBytes = -1;
   j.lastBytesAt = 0;
+  j.noGrowthPolls = 0;
   j.restarts = 0;
   schedule(j, name);
   return true;
@@ -609,7 +675,8 @@ function status() {
 module.exports = {
   reload, stopAll, status, touch, noteState, stopIdle, wakeAll,
   isStarting, isStandby, transcodeThreads, buildArgs, resetCodecCache,
-  maybeRestartHung, maybeResetRestarts, reconnectDelay,
-  NO_DATA_MS, START_GRACE_MS, RECONNECT_GRACE_MS, RESTART_RESET_MS, STABLE_DATA_MS, sweep,
+  maybeRestartHung, maybeResetRestarts, reconnectDelay, trackBytes,
+  NO_DATA_MS, NO_GROWTH_POLLS, POLL_GAP_WARN_MS, START_GRACE_MS, RECONNECT_GRACE_MS,
+  RESTART_RESET_MS, STABLE_DATA_MS, sweep,
   setSpawnFactory: (fn) => { spawnFactory = fn; },
 };

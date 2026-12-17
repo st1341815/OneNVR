@@ -628,6 +628,53 @@ test('recordingIndex: 侧车缓存（按签名失效，版本号变化重建）'
   assert.ok(b && b.v === 3, '旧版本侧车应被忽略并重建');
 });
 
+/* ------------------------------------------- rtsp-proxy 僵死看门狗（2.1.7） */
+
+const rtspProxy = require('../onenvr/app/server/src/media/rtsp-proxy');
+
+function fakeJob(over) {
+  return Object.assign({
+    always: true, recording: false, restarts: 0, startedAt: 0, everStreamed: true,
+    proc: { exitCode: null, killed: false, kill() { this.killed = true; } },
+    timer: null, lastBytes: -1, lastBytesAt: 0, hungRestarts: 0,
+    noGrowthPolls: 0, lastNoteAt: 0, sampleGapMs: 0,
+  }, over || {});
+}
+
+test('rtsp-proxy: 引擎字节计数归零（publisher 重连）不判僵死', () => {
+  // 现场实测：publisher 重连后 bytesReceived 从 61MB 归零（会话级计数）
+  const j = fakeJob({ lastBytes: 61000000, lastBytesAt: 1000, lastNoteAt: 1000 });
+  assert.strictEqual(rtspProxy.trackBytes(j, { bytes: 0 }, 4000), 'reset');
+  assert.strictEqual(j.lastBytes, 0);
+  assert.strictEqual(j.lastBytesAt, 4000);
+  // 新会话的小数值算「增长」——旧代码只认 bytes > 旧基线，这里会永远卡住
+  assert.strictEqual(rtspProxy.trackBytes(j, { bytes: 227390 }, 7000), 'grow');
+  assert.strictEqual(j.lastBytesAt, 7000);
+  assert.strictEqual(rtspProxy.maybeRestartHung('chX', j, 20000), false);
+  assert.strictEqual(j.hungRestarts, 0);
+});
+
+test('rtsp-proxy: 真僵死（连续采样无增长 + 超过 10s）仍会强制重启', () => {
+  const j = fakeJob({ lastBytes: 1000, lastBytesAt: 1000, lastNoteAt: 1000 });
+  assert.strictEqual(rtspProxy.trackBytes(j, { bytes: 1000 }, 4000), 'flat');
+  assert.strictEqual(rtspProxy.trackBytes(j, { bytes: 1000 }, 7000), 'flat');
+  assert.strictEqual(j.noGrowthPolls, 2);
+  assert.strictEqual(rtspProxy.maybeRestartHung('chX', j, 8000), false, '未到 NO_DATA_MS 不重启');
+  assert.strictEqual(rtspProxy.maybeRestartHung('chX', j, 12000), true);
+  assert.strictEqual(j.hungRestarts, 1);
+  assert.strictEqual(j.proc, null);
+});
+
+test('rtsp-proxy: 轮询卡顿（采样中断）不当作僵死证据', () => {
+  const j = fakeJob({ lastBytes: 1000, lastBytesAt: 1000, lastNoteAt: 1000 });
+  // 事件循环卡了 8 秒才回来采样，字节没变
+  assert.strictEqual(rtspProxy.trackBytes(j, { bytes: 1000 }, 9000), 'flat');
+  assert.strictEqual(j.noGrowthPolls, 1, '中断后重新计数，只算本次 1 次');
+  assert.ok(j.sampleGapMs >= rtspProxy.POLL_GAP_WARN_MS);
+  assert.strictEqual(rtspProxy.maybeRestartHung('chX', j, 12000), false,
+    '仅 1 次无增长采样不足以判僵死');
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {
