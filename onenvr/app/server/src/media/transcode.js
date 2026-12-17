@@ -52,12 +52,32 @@ let spawnFactory = null;                 // 仅自测注入，用于验证控制
 function setSpawnFactory(fn) { spawnFactory = fn; }
 
 /* ==================== 硬件加速（VAAPI，Intel/AMD 核显） ==================== *
- * 内置 FFmpeg 4.1 静态构建带 h264_vaapi / hevc_vaapi 编码器与 libva。
+ * 内置 FFmpeg 8.1 静态构建带 h264_vaapi / hevc_vaapi 编码器与 libva。
  * 探测：/dev/dri/renderD* 存在且用 ffmpeg 实际编码几帧成功才启用；
  * 探测通过后走「软解 → 软缩放 → hwupload → GPU 编码」管线（最稳，
  * 解码/缩放开销远小于编码），GPU 只干最重的编码。
  * 运行中 GPU 会话异常早退 → 本次进程内标记回落 CPU，绝不黑屏。
  */
+
+/**
+ * FFmpeg 的 VAAPI 走 implib：运行时 dlopen("libva.so.2")，用系统那份。
+ * 飞牛系统 /usr/lib/x86_64-linux-gnu/libva.so.2 是 2.17，缺 vaMapBuffer2，
+ * dlopen 成功但第一次调用就 abort；媒体服务目录里那份是 2.25（符号齐全），
+ * 且 VA 驱动（mesa radeonsi_drv_video.so，导出 __vaDriverInit_1_25）也由它加载。
+ * 所以：该目录存在就把 LD_LIBRARY_PATH 前置，让 ffmpeg 用 2.25 的 libva。
+ */
+const LIBVA_DIR = '/usr/trim/lib/mediasrv/lib';
+function ffmpegEnv() {
+  const env = Object.assign({}, process.env);
+  try {
+    if (fs.existsSync(LIBVA_DIR + '/libva.so.2')) {
+      env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH
+        ? LIBVA_DIR + ':' + env.LD_LIBRARY_PATH
+        : LIBVA_DIR;
+    }
+  } catch (_) {}
+  return env;
+}
 
 let probeDeps = null;                    // 仅自测注入 { readdir, spawn }
 function setProbeDeps(fn) { probeDeps = fn; }
@@ -97,6 +117,16 @@ function probeAccelerator(cfg, recheck) {
   if (!devices.length) { accelResult.reason = '没有 /dev/dri 渲染设备（无核显或驱动未加载）'; return accelResult; }
 
   const dev = devices[0];
+  // 运行用户不在 render 组时 open() 就是 EACCES，FFmpeg 只会给一句含糊的
+  // "No VA display found"，这里先把权限问题单独点出来（自测注入时不查真实设备）
+  if (!probeDeps) {
+    try {
+      fs.accessSync(dev, fs.constants.R_OK | fs.constants.W_OK);
+    } catch (_) {
+      accelResult.reason = '当前用户打不开 ' + dev + '（运行用户需加入 render 组）';
+      return accelResult;
+    }
+  }
   const bin = cfg.transcode && cfg.transcode.bin;
   if (!bin) { accelResult.reason = '转码组件未配置'; return accelResult; }
 
@@ -108,12 +138,16 @@ function probeAccelerator(cfg, recheck) {
     '-c:v', 'h264_vaapi', '-frames:v', '4', '-f', 'null', '-',
   ];
   const realSpawn = deps.spawn || spawnSync;
-  const r = realSpawn(bin, args, { timeout: 8000, killSignal: 'SIGKILL' });
+  const r = realSpawn(bin, args, { timeout: 8000, killSignal: 'SIGKILL', env: ffmpegEnv() });
   if (!r || r.status !== 0) {
-    // spawnSync 的 stderr 默认是 Buffer，直接 .trim() 会抛 TypeError（/api/health 整个 500）
-    const errTail = String((r && r.stderr) || '').trim().split('\n').pop() || '';
-    accelResult.reason = errTail
-      ? ('VAAPI 测试编码失败：' + errTail.slice(0, 160))
+    // spawnSync 的 stderr 默认是 Buffer，直接 .trim() 会抛 TypeError（/api/health 整个 500）。
+    // 真因在**第一行**（如 "No VA display found for device: ..."），最后一行
+    // "Error parsing global options: Invalid argument" 只是 FFmpeg 的外层包装
+    const errLines = String((r && r.stderr) || '').trim().split('\n')
+      .map((s) => s.trim()).filter(Boolean);
+    const errFirst = (errLines[0] || '').slice(0, 160);
+    accelResult.reason = errFirst
+      ? ('VAAPI 测试编码失败：' + errFirst)
       : 'VAAPI 测试编码失败（设备无 H.264 编码能力或驱动异常）';
     return accelResult;
   }
@@ -233,7 +267,7 @@ function available(cfg) {
         bin, head: hex,
       };
     }
-    return { ok: true, bin, size: st.size, version: 'FFmpeg 4.1 静态构建（GPLv3）' };
+    return { ok: true, bin, size: st.size, version: 'FFmpeg 8.1 静态构建（GPLv3）' };
   } catch (e) {
     return { ok: false, reason: 'missing', bin, error: e.message };
   }
@@ -487,7 +521,7 @@ async function start(cfg, o) {
   try {
     child = (spawnFactory || spawn)(av.bin, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
-      env: Object.assign({}, process.env),
+      env: ffmpegEnv(),
     });
   } catch (e) {
     return { ok: false, reason: 'spawn-error', message: '转码进程启动失败：' + e.message };
@@ -553,7 +587,7 @@ module.exports = {
   start, stop, stopAll, status, reap, heartbeat, leave, newViewerId,
   keyOf, hlsOf, maxSessions, effectiveSessions, idleMs, graceMs,
   setSpawnFactory, _sessions: sessions,
-  accelMode, probeAccelerator, accelStatus, listRenderDevices, setProbeDeps,
+  accelMode, probeAccelerator, accelStatus, listRenderDevices, setProbeDeps, ffmpegEnv,
   resetAccelState: function () {
     accelProbed = false; accelBroken = false;
     accelResult = { ok: false, device: '', reason: '未探测' };

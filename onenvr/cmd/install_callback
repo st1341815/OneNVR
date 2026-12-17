@@ -35,6 +35,9 @@ nvr_init_admin "${ADMIN_USER:-admin}" "${wizard_admin_pass:-}" 0
 
 nvr_write_desktop_config
 
+# VAAPI 硬件转码需要运行用户能打开 /dev/dri/renderD*（root 执行时生效）
+nvr_ensure_gpu_group
+
 log "配置已写入 $CONF"
 log "  录像目录=${VIDEO_DIR:-<默认>}  时区=$TIMEZONE  单段=${SEGMENT_MINUTES}分钟"
 log "  管理员=${wizard_admin_user:-admin}"

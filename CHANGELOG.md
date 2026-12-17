@@ -2,6 +2,33 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.8 — VAAPI 硬件转码真正可用（FFmpeg 8.1 + render 组权限 + 探测报错给真因）
+
+「配置 → 转码设置」一直显示「硬件加速未启用（VAAPI 测试编码失败：Error parsing global options: Invalid argument）」。
+查实是两层原因叠加，一起修：
+
+- **换掉 2018 年的静态 FFmpeg 4.1**（`server/media/ffmpeg`）：
+  - 旧构建内嵌 libva 是 2.1 一代，只找 `__vaDriverInit_1_0` 一类老入口，而本机 mesa 26.1.6 的
+    radeonsi VA 驱动只导出 `__vaDriverInit_1_25`（/usr/trim 那份）/ `1_17`（/usr/lib 那份）→
+    dlsym 失败 → `va_openDriver()` 失败 → 报 "No VA display found"。即使以 root 跑也起不来。
+  - 换成 BtbN/FFmpeg-Builds 的 `ffmpeg-n8.1-latest-linux64-gpl`（n8.1.4，约 168 MB）。
+    新版 VAAPI 走 implib：运行时 `dlopen("libva.so.2")`。飞牛系统 `/usr/lib/x86_64-linux-gnu/libva.so.2`
+    是 2.17、缺 `vaMapBuffer2`，dlopen 成功后第一次调用就 abort；媒体服务目录那份是 2.25（符号齐全）。
+    → `transcode.js` 新增 `ffmpegEnv()`：存在 `/usr/trim/lib/mediasrv/lib/libva.so.2` 就把
+    `LD_LIBRARY_PATH` 前置，探测与正式转码的 spawn 都用它。
+- **运行用户缺 render 组权限**：OneNVR 以 `nvr` 用户跑（不在 render 组），`open('/dev/dri/renderD128')`
+  直接 EACCES —— 这也是一句 "No VA display found"。
+  - `cmd/common.sh` 新增 `nvr_ensure_gpu_group()`：root 执行时把 `${TRIM_USERNAME:-nvr}` 加进
+    render / video 组（幂等）；`install_callback`、`upgrade_callback`、`main start` 都调用。
+    组变更对已运行的进程不生效，升级 / 重启应用后生效。
+- **探测报错给真因**：`probeAccelerator` 原来取 stderr **最后一行**（"Error parsing global options: ..."，
+  是 FFmpeg 的最外层包装），真因在**第一行**（"No VA display found for device: ..."）。改成取首行；
+  另外先 `fs.accessSync` 查设备可读写，权限不足时直接提示「当前用户打不开 /dev/dri/renderD128
+  （运行用户需加入 render 组）」，不再让人对着 FFmpeg 的包装话猜。
+- `server/media/FFMPEG-NOTICE.txt` / `FFMPEG-LICENSE.txt` 同步为 FFmpeg 8.1 的版本、体积、来源与 GPLv3 文本。
+- 实测：nvr 用户（uid 918 + render 组）用新 ffmpeg + `LD_LIBRARY_PATH=/usr/trim/lib/mediasrv/lib`
+  跑「testsrc 720P → h264_vaapi → flv」编码成功；旧 ffmpeg 即使 root 也失败。
+
 ## 2.1.7 — 拉流僵死看门狗不再误判（字节计数归零 + 轮询卡顿）
 
 现场 2026-12-18 00:23:50 / 00:24:00：ch01/ch02/ch03 三路同时报「拉流僵死」被强制重启，

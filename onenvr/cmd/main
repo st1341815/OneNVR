@@ -96,6 +96,9 @@ launch_node() {
 start() {
   nvr_stage "start 被调用（版本 ${TRIM_APPVER:-未知}）"
 
+  # 每次启动顺手核对一次 GPU 组权限（root 调起时生效，幂等；非 root 直接跳过）
+  nvr_ensure_gpu_group
+
   # 降权后数据目录必须由应用用户可写。全新安装时 fnOS 会把 ${TRIM_PKGVAR} 属主
   # 设为 privilege 里声明的 nvr 用户，正常放行；只有从旧 root 版升级上来的测试机
   # 才会残留 root 属主文件。这里明确拦截并给出修复命令，避免数据库静默写失败。

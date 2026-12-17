@@ -62,6 +62,9 @@ fi
 
 nvr_write_desktop_config
 
+# VAAPI 硬件转码需要运行用户能打开 /dev/dri/renderD*（root 执行时生效）
+nvr_ensure_gpu_group
+
 log "升级完成。配置与录像数据已保留（含网页「存储管理」里改过的参数）。"
 log "如「打开」按钮地址未变化，请在应用中心执行一次「停止 → 启动」。"
 exit 0

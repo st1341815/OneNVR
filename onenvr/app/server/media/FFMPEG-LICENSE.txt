@@ -3,27 +3,33 @@ OneNVR 随包分发的第三方组件：FFmpeg
 
 一、组件信息
   文件        : server/media/ffmpeg
-  架构        : Linux x86_64 静态可执行文件（ELF 64-bit，无动态库依赖）
-  版本        : ffmpeg 20181210-g0e8eb07980（FFmpeg 4.1 分支）
-  随包体积    : 68,174,760 字节（约 65 MB）
-  获取来源    : npm 包 @ffmpeg-installer/linux-x64@4.1.0
-                https://registry.npmmirror.com/@ffmpeg-installer/linux-x64/-/linux-x64-4.1.0.tgz
-               上游静态构建：https://www.johnvansickle.com/ffmpeg/
-  编译参数含  : --enable-gpl --enable-libx264 --enable-libx265
+  架构        : Linux x86_64 可执行文件（ELF 64-bit，动态链接 glibc；
+                运行时按需 dlopen libva.so.2 以启用 VAAPI 硬件编码）
+  版本        : n8.1.4-42-g989534991c-20261217（FFmpeg 8.1 分支）
+  随包体积    : 175,674,928 字节（约 168 MB）
+  获取来源    : BtbN/FFmpeg-Builds 官方 GPL 构建（linux64-gpl）
+                https://github.com/BtbN/FFmpeg-Builds/releases
+                包名 ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
+  编译参数含  : --enable-gpl --enable-version3 --enable-libx264 --enable-libx265
+                --enable-vaapi --enable-libdrm --enable-vulkan --enable-amf
   随包原因    : 用于把 H.265/HEVC 摄像机码流按需转成 H.264，
                让不支持 HEVC 的浏览器也能预览与回放。不转码时进程不会启动。
+               旧版 4.1 静态构建（2018）内嵌的 libva 太老，加载不了现代 mesa
+               VA 驱动（__vaDriverInit_1_25），VAAPI 硬件加速无法启用；
+               8.1 改为运行时 dlopen libva.so.2，由系统/媒体服务提供 libva。
 
 二、许可
   许可证      : GNU General Public License, Version 3 (GPLv3)
   完整许可文本: 见同目录 FFMPEG-LICENSE.txt（含 GPLv3 全文）
-  原因        : 静态构建启用了 libx264 / libx265，二者按 GPL 授权。
+  原因        : 构建启用了 libx264 / libx265，二者按 GPL 授权。
 
 三、源码获取（GPLv3 第 6 条书面要约）
   本应用分发的是 FFmpeg 的可执行文件，完整对应源码可通过以下任一方式获取：
     1. FFmpeg 官方源码：https://ffmpeg.org/download.html
-    2. 上游静态构建及其构建脚本说明：https://www.johnvansickle.com/ffmpeg/
+    2. 上游构建及其构建脚本：https://github.com/BtbN/FFmpeg-Builds
     3. 本包所用二进制的原始分发包：
-       https://registry.npmmirror.com/@ffmpeg-installer/linux-x64/-/linux-x64-4.1.0.tgz
+       https://github.com/BtbN/FFmpeg-Builds/releases
+       （ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz）
   自本版本交付之日起三年内，可向本应用发布者索取完整对应源码的副本，
   或以书面要约方式获取构建该二进制所需的配置与补丁。
 
@@ -40,15 +46,12 @@ OneNVR 随包分发的第三方组件：FFmpeg
   编解码器的 LGPL 构建（需自行提供可用的 H.264 编码器，如 OpenH264）。
   发布前请结合自身授权协议与法务意见复核。
 
-
-========================================================================
-以下为 GNU GPLv3 完整许可文本（https://www.gnu.org/licenses/gpl-3.0.txt）
-========================================================================
+========================================
 
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
- Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Copyright (C) 2007 Free Software Foundation, Inc. <http://fsf.org/>
  Everyone is permitted to copy and distribute verbatim copies
  of this license document, but changing it is not allowed.
 
@@ -692,7 +695,7 @@ the "copyright" line and a pointer to where the full notice is found.
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 Also add information on how to contact you by electronic and paper mail.
 
@@ -711,11 +714,11 @@ might be different; for a GUI interface, you would use an "about box".
   You should also get your employer (if you work as a programmer) or school,
 if any, to sign a "copyright disclaimer" for the program, if necessary.
 For more information on this, and how to apply and follow the GNU GPL, see
-<https://www.gnu.org/licenses/>.
+<http://www.gnu.org/licenses/>.
 
   The GNU General Public License does not permit incorporating your program
 into proprietary programs.  If your program is a subroutine library, you
 may consider it more useful to permit linking proprietary applications with
 the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
-<https://www.gnu.org/licenses/why-not-lgpl.html>.
+<http://www.gnu.org/philosophy/why-not-lgpl.html>.

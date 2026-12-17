@@ -357,3 +357,26 @@ nvr_init_admin() {
   fi
   return 0
 }
+
+# VAAPI 硬件转码：让运行用户能打开 /dev/dri/renderD*（属主 root:render, 0660）。
+# 飞牛以普通应用用户（${TRIM_USERNAME:-nvr}）运行本应用，该用户默认不在 render 组，
+# open() 直接 EACCES —— FFmpeg 只会含糊地报 "No VA display found"，界面回落 CPU 软编。
+# 安装/升级脚本以 root 执行，这里顺手加组（幂等）；组变更对已运行的进程不生效，
+# 需要重启应用（升级流程本身就会重启）。
+nvr_ensure_gpu_group() {
+  [ "$(id -u 2>/dev/null)" = "0" ] || return 0
+  local u="${TRIM_USERNAME:-nvr}"
+  id -u "$u" >/dev/null 2>&1 || return 0
+  local g cur
+  for g in render video; do
+    getent group "$g" >/dev/null 2>&1 || continue
+    cur="$(id -nG "$u" 2>/dev/null || true)"
+    case " $cur " in *" $g "*) continue ;; esac
+    if usermod -aG "$g" "$u" >/dev/null 2>&1; then
+      log "已把 $u 加入 $g 组（VAAPI 硬件转码需要，重启应用后生效）"
+    else
+      log "警告：把 $u 加入 $g 组失败（硬件转码会回落到 CPU 软编）"
+    fi
+  done
+  return 0
+}
