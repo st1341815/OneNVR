@@ -453,8 +453,8 @@
       '<span><i style="background:var(--heat-5)"></i>整小时</span>' +
       '<span class="mon-sub">＊ 今天（未到时段留白）</span></div>';
     if (!groups.length) { host.innerHTML = h + '<div class="mon-empty">没有启用的通道</div>'; return; }
-    // 30 天（行多）单列铺满，7 天可并排多个通道
-    h += '<div class="mon-heatgrps' + (rows.length > 7 ? ' stack' : '') + '">';
+    // 7 天 / 30 天同一排列：都按通道从上到下（单列铺满），不再并排
+    h += '<div class="mon-heatgrps stack">';
     groups.forEach(function (g) {
       var avg = cellsAvg(g.cells);
       var sub = avg == null ? '' : '平均 ' + Math.round(avg * 100) + '%';
