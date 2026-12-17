@@ -74,6 +74,10 @@
 .mon-field.inline label{white-space:nowrap}
 /* 勾选框别吃上面那条 width:100% */
 .mon-field input[type=checkbox]{width:15px;height:15px;min-width:15px;flex:none;padding:0;accent-color:var(--accent)}
+/* 标准时间选择框（<input type="time">）+「清空」按钮：同一行，输入框占满、按钮不折行 */
+.mon-timepick{display:flex;align-items:center;gap:6px;min-width:0}
+.mon-timepick input[type=time]{flex:1 1 auto;min-width:0;color-scheme:dark}
+.mon-timepick .mon-btn{flex:none;white-space:nowrap;padding:5px 9px;font-size:12px;line-height:1.2}
 /* 备份星期横排 */
 .wd-group{display:flex;flex-wrap:wrap;gap:4px 12px}
 .wd-item{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--txt-2);white-space:nowrap;cursor:pointer}

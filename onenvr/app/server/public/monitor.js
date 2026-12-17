@@ -123,6 +123,17 @@
     return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
       '<input type="text" id="' + id + '" value="' + esc(val || '08:00') + '" placeholder="08:00" spellcheck="false"></div>';
   }
+  /** 标准时间选择控件：<input type="time"> 原生小时/分钟选择，value 恒为 HH:MM；留空 = 不启用
+   *  （浏览器自带的清除靠选中按 Delete，另配一个「清空」按钮更直白，存进去是 ''） */
+  function fieldTimePicker(id, label, val, hint) {
+    var s = String(val == null ? '' : val).trim();
+    var v = /^([01]\d|2[0-3]):[0-5]\d/.test(s) ? s.slice(0, 5) : '';
+    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<div class="mon-timepick">' +
+      '<input type="time" id="' + id + '" value="' + esc(v) + '" step="60" placeholder="HH:MM" autocomplete="off">' +
+      '<button type="button" class="mon-btn" data-timeclear="' + id + '" title="清空为不启用">清空</button>' +
+      '</div>' + (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
+  }
 
   /* ---------------- 配置面板的公共骨架 ---------------- */
   function cfgHead(title, actions) {
@@ -767,8 +778,8 @@
         '<div class="mon-form">' +
         fieldToggle('nfEnabled', '启用告警推送', n.enabled) +
         fieldNum('nfMinInt', '全局限流（秒）', n.minIntervalSec, '同一事件的最小间隔', 0, 3600) +
-        fieldText('nfQuietFrom', '免打扰开始（HH:MM）', n.quietFrom || '', '留空不启用') +
-        fieldText('nfQuietTo', '免打扰结束（HH:MM）', n.quietTo || '', '留空不启用') +
+        fieldTimePicker('nfQuietFrom', '免打扰开始（HH:MM）', n.quietFrom, '留空不启用') +
+        fieldTimePicker('nfQuietTo', '免打扰结束（HH:MM）', n.quietTo, '留空不启用') +
         '</div>' +
         '<div class="mon-form" style="margin-top:10px"><div class="mon-field"><label>推送哪些事件</label>' +
         '<div class="mon-actions" id="nfEvents" style="margin-top:0">' +
@@ -782,6 +793,13 @@
       '<div class="cfg-foot"><span class="hint" id="nfOut"></span></div>';
 
     paintChannelRows();
+    // 时间选择框旁「清空」按钮：重置为留空 = 不启用（<input type="time"> 空值合法）
+    $$('#panel-alert [data-timeclear]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var inp = $('#' + b.dataset.timeclear);
+        if (inp) inp.value = '';
+      });
+    });
     $('#nfAdd').addEventListener('click', function () {
       readChannelRows();
       nfRows.push({
@@ -912,8 +930,8 @@
     var payload = {
       enabled: $('#nfEnabled').checked,
       minIntervalSec: Number($('#nfMinInt').value) || 0,
-      quietFrom: $('#nfQuietFrom').value.trim(),
-      quietTo: $('#nfQuietTo').value.trim(),
+      quietFrom: ($('#nfQuietFrom').value || '').trim().slice(0, 5),
+      quietTo: ($('#nfQuietTo').value || '').trim().slice(0, 5),
       events: {},
       channels: nfRows.map(function (r) {
         var ch = { id: r.id, name: r.name, kind: r.kind, enabled: r.enabled };
