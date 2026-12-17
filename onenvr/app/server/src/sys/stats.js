@@ -90,7 +90,7 @@ function overlapMs(segs, from, to) {
  * 单通道在 [from,to) 内的统计。
  * @param {number} recCount 窗口内（未裁剪前）命中的录像条数
  */
-function channelStats(ch, recs, from, to) {
+function channelStats(ch, recs, from, to, floorMs) {
   const span = Math.max(0, to - from);
   const segs = mergeIntervals(recs.map((r) => [Math.max(r.start_ts, from), Math.min(r.end_ts, to)]));
   let online = 0;
@@ -103,12 +103,22 @@ function channelStats(ch, recs, from, to) {
   // 断流：头段（from→第一段）、段间、尾段（最后一段→to）
   let longestGap = 0;
   let gaps = 0;
+  let gapCount = 0;
+  const floor = floorMs == null ? 2 * MIN : floorMs;
   let cursor = from;
   for (const s of segs) {
-    if (s[0] > cursor) { const g = s[0] - cursor; gaps += g; if (g > longestGap) longestGap = g; }
+    if (s[0] > cursor) {
+      const g = s[0] - cursor; gaps += g;
+      if (g > longestGap) longestGap = g;
+      if (g >= floor) gapCount += 1;
+    }
     if (s[1] > cursor) cursor = s[1];
   }
-  if (to > cursor) { const g = to - cursor; gaps += g; if (g > longestGap) longestGap = g; }
+  if (to > cursor) {
+    const g = to - cursor; gaps += g;
+    if (g > longestGap) longestGap = g;
+    if (g >= floor) gapCount += 1;
+  }
   return {
     id: ch.id,
     idx: ch.idx,
@@ -120,6 +130,7 @@ function channelStats(ch, recs, from, to) {
     idleMs: Math.max(0, span - online),
     longestRunMs: longestRun,
     longestGapMs: longestGap,
+    gapCount,
     rate: span > 0 ? online / span : 0,
     segs: segs,
   };
@@ -136,6 +147,8 @@ function computeOverview(opts) {
   const from = opts.from != null ? opts.from : b.from;
   const to = opts.to != null ? opts.to : b.to;
   const span = Math.max(0, to - from);
+  const singleDay = b.range === 'today' || b.range === 'yesterday';
+  const RANGE_LABEL = { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天' };
   const channels = (opts.channels || []).slice().sort((a, c) => (a.idx || 0) - (c.idx || 0));
   const byCh = new Map();
   for (const r of (opts.recordings || [])) {
@@ -149,9 +162,108 @@ function computeOverview(opts) {
   let active = channels.filter((c) => c.enabled);
   if (!active.length) active = channels;
 
-  const per = active.map((c) => channelStats(c, byCh.get(Number(c.id)) || [], from, to));
+  const floorMs = opts.floorMs == null ? 2 * MIN : opts.floorMs;
+  const per = active.map((c) => channelStats(c, byCh.get(Number(c.id)) || [], from, to, floorMs));
 
-  // 每日一句话
+  // day_labels：窗口内每个自然日；桶：单日 = 小时桶，多日 = 天桶
+  const dayLabels = [];
+  for (let d = startOfDay(from); d < to; d = addDays(d, 1)) dayLabels.push(dayKey(d));
+  const nDays = dayLabels.length;
+  const bucketCount = singleDay ? Math.max(1, Math.ceil(span / HOUR)) : nDays;
+  const bucketLabel = (i) => (singleDay ? pad2(new Date(from + i * HOUR).getHours()) : (dayLabels[i] ? dayLabels[i].slice(5) : ''));
+  const bucketBounds = (i) => {
+    if (singleDay) { const b0 = from + i * HOUR; return [b0, Math.min(b0 + HOUR, to)]; }
+    const d0 = startOfDay(from) + i * 86400000;
+    return [Math.max(d0, from), Math.min(d0 + 86400000, to)];
+  };
+  const bucketFiles = (id, a, bnd) => {
+    let n = 0;
+    for (const r of (byCh.get(Number(id)) || [])) if (r.start_ts >= a && r.start_ts < bnd) n++;
+    return n;
+  };
+
+  // 每通道一份柱状图 + 汇总柱（每桶取各通道平均在线秒数）
+  const barsByChannel = per.map((p) => {
+    const bars = [];
+    for (let i = 0; i < bucketCount; i++) {
+      const [a, bnd] = bucketBounds(i);
+      const blen = Math.max(0, bnd - a);
+      const online = overlapMs(p.segs, a, bnd);
+      bars.push({
+        label: bucketLabel(i),
+        online_sec: Math.round(online / 1000),
+        bucket_sec: Math.round(blen / 1000),
+        files: bucketFiles(p.id, a, bnd),
+        online_pct: blen > 0 ? Math.round(10000 * online / blen) / 100 : 0,
+        idle_sec: Math.round(Math.max(0, blen - online) / 1000),
+      });
+    }
+    return { channel: String(p.id), label: p.name, missing: false, bars };
+  });
+  const nCh = Math.max(1, per.length);
+  const bars = [];
+  for (let i = 0; i < bucketCount; i++) {
+    const [a, bnd] = bucketBounds(i);
+    const blen = Math.max(0, bnd - a);
+    const online = per.reduce((s, p) => s + overlapMs(p.segs, a, bnd), 0) / nCh;
+    bars.push({
+      label: bucketLabel(i),
+      online_sec: Math.round(online / 1000),
+      bucket_sec: Math.round(blen / 1000),
+      files: per.reduce((s, p) => s + bucketFiles(p.id, a, bnd), 0),
+      online_pct: blen > 0 ? Math.round(10000 * online / blen) / 100 : 0,
+      idle_sec: Math.round(Math.max(0, blen - online) / 1000),
+    });
+  }
+
+  // 覆盖热力图：单日 = 通道 × 小时；多日 = 天 × 小时（每通道一份 + 汇总）
+  const round3 = (x) => Math.round(x * 1000) / 1000;
+  let heat;
+  if (singleDay) {
+    const cols = [];
+    for (let i = 0; i < bucketCount; i++) cols.push(pad2(new Date(from + i * HOUR).getHours()));
+    const rows = per.map((p) => p.name);
+    const cells = per.map((p) => {
+      const line = [];
+      for (let i = 0; i < bucketCount; i++) {
+        const [a, bnd] = bucketBounds(i);
+        const blen = Math.max(0, bnd - a);
+        line.push(blen > 0 ? round3(overlapMs(p.segs, a, bnd) / blen) : 0);
+      }
+      return line;
+    });
+    heat = { kind: 'channel', rows, cols, cells };
+  } else {
+    const cols = [];
+    for (let h = 0; h < 24; h++) cols.push(pad2(h));
+    const rows = dayLabels.map((d) => d.slice(5));
+    const by_channel = per.map((p) => {
+      const cells = [];
+      for (let d = 0; d < nDays; d++) {
+        const line = [];
+        for (let h = 0; h < 24; h++) {
+          const a = startOfDay(from) + d * 86400000 + h * HOUR;
+          const bnd = a + HOUR;
+          const clipA = Math.max(a, from), clipB = Math.min(bnd, to);
+          if (clipB <= clipA) { line.push(null); continue; }
+          line.push(round3(overlapMs(p.segs, clipA, clipB) / (clipB - clipA)));
+        }
+        cells.push(line);
+      }
+      return { channel: String(p.id), label: p.name, missing: false, files: p.files, cells };
+    });
+    const cells = rows.map((_, d) => {
+      const line = [];
+      for (let h = 0; h < 24; h++) {
+        const vals = by_channel.map((g) => g.cells[d][h]).filter((v) => v != null);
+        line.push(vals.length ? round3(vals.reduce((s, v) => s + v, 0) / vals.length) : null);
+      }
+      return line;
+    });
+    heat = { kind: 'day', rows, cols, cells, by_channel };
+  }
+
+  // 每日一句话（兼容旧字段，日报/旧前端仍可用）
   const daily = [];
   for (let d = startOfDay(from); d < to; d = addDays(d, 1)) {
     const a = Math.max(d, from);
@@ -159,15 +271,10 @@ function computeOverview(opts) {
     let online = 0;
     for (const p of per) online += overlapMs(p.segs, a, bnd);
     const total = per.length * Math.max(0, bnd - a);
-    daily.push({
-      date: dayKey(d),
-      onlineMs: online,
-      totalMs: total,
-      rate: total > 0 ? online / total : 0,
-    });
+    daily.push({ date: dayKey(d), onlineMs: online, totalMs: total, rate: total > 0 ? online / total : 0 });
   }
 
-  // 24 小时覆盖热力图：每通道每小时「窗口内所有天」的合计覆盖率
+  // 24 小时覆盖热力图（兼容旧字段）
   const heatmap = per.map((p) => {
     const cells = [];
     for (let h = 0; h < 24; h++) {
@@ -190,24 +297,62 @@ function computeOverview(opts) {
   let files = 0;
   let longestRun = 0;
   let longestGap = 0;
+  let gapTotal = 0;
   for (const p of per) {
     sumOnline += p.onlineMs;
     files += p.files;
     if (p.longestRunMs > longestRun) longestRun = p.longestRunMs;
     if (p.longestGapMs > longestGap) longestGap = p.longestGapMs;
+    gapTotal += p.gapCount;
   }
   const avgOnline = Math.round(sumOnline / n);
   const rate = span > 0 ? sumOnline / (n * span) : 0;
 
+  const summary = {
+    channels: per.length,
+    files,
+    online_sec: Math.round(avgOnline / 1000),
+    idle_sec: Math.round(Math.max(0, span - avgOnline) / 1000),
+    online_pct: Math.round(10000 * rate) / 100,
+    longest_online_sec: Math.round(longestRun / 1000),
+    longest_gap_min: Math.round(longestGap / 60000),
+    gap_total: gapTotal,
+    missing_channels: 0,
+    online_str: formatDuration(avgOnline),
+    idle_str: formatDuration(Math.max(0, span - avgOnline)),
+    longest_str: formatDuration(longestRun),
+    longest_gap_str: longestGap ? formatDuration(longestGap) : '无',
+  };
+
   return {
     range: b.range,
+    range_label: RANGE_LABEL[b.range] || b.range,
+    single_day: singleDay,
     from,
     to,
     spanMs: span,
+    span_sec: Math.round(span / 1000),
+    bucket_count: bucketCount,
+    day_labels: dayLabels,
+    start_str: fmtTime(from),
+    end_str: fmtTime(to),
+    error: '',
+    summary,
     channels: per.map((p) => ({
+      // 旧字段（日报 / 兼容）
       id: p.id, idx: p.idx, name: p.name, enabled: p.enabled, recordMode: p.recordMode,
       files: p.files, onlineMs: p.onlineMs, idleMs: p.idleMs,
       longestRunMs: p.longestRunMs, longestGapMs: p.longestGapMs, rate: p.rate,
+      // 新字段（对齐 EasyNVR 概览）
+      channel: String(p.id), label: p.name, missing: false,
+      online_sec: Math.round(p.onlineMs / 1000),
+      idle_sec: Math.round(p.idleMs / 1000),
+      online_pct: Math.round(10000 * p.rate) / 100,
+      longest_sec: Math.round(p.longestRunMs / 1000),
+      online_str: formatDuration(p.onlineMs),
+      idle_str: formatDuration(p.idleMs),
+      longest_str: formatDuration(p.longestRunMs),
+      gap_count: p.gapCount,
     })),
     kpi: {
       channels: per.length,
@@ -218,6 +363,9 @@ function computeOverview(opts) {
       longestRunMs: longestRun,
       longestGapMs: longestGap,
     },
+    bars,
+    bars_by_channel: barsByChannel,
+    heat,
     daily,
     heatmap,
   };

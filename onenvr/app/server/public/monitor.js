@@ -16,6 +16,7 @@
   var S = {
     range: 'today',
     outFilter: 'all',         // all / le10 / b10_30 / b30_60 / gt60
+    chartMode: (function () { try { return localStorage.getItem('onenvr.chartMode') === 'sum' ? 'sum' : 'channel'; } catch (e) { return 'channel'; } })(),
     ov: null,
     out: null,
     cfg: null,
@@ -145,7 +146,7 @@
     host.innerHTML = '' +
       '<div class="mon-wrap">' +
       '  <div class="mon-head">' +
-      '    <h2>录像概况</h2><span class="mon-sub">在线时长 · 断流清单 · 录像覆盖</span>' +
+      '    <h2>录像统计</h2><span class="mon-sub">在线时长 · 断流清单 · 录像覆盖</span>' +
       '    <span class="mon-spacer"></span>' +
       '    <button class="mon-btn" id="monRefresh" type="button">刷新</button>' +
       '  </div>' +
@@ -158,7 +159,21 @@
       '      </div><span class="mon-spacer"></span>' +
       '      <span class="mon-sub" id="monOvMeta"></span>' +
       '    </div>' +
-      '    <div id="monOv"><div class="mon-empty">读取中…</div></div>' +
+      '    <div id="monKpis"><div class="mon-empty">读取中…</div></div>' +
+      '    <h3 style="margin:14px 0 8px">通道对比</h3>' +
+      '    <div id="monChans"></div>' +
+      '  </div>' +
+      '  <div class="mon-card">' +
+      '    <div class="mon-head" style="margin-bottom:6px">' +
+      '      <h3 id="monPctTitle" style="margin:0">在线率</h3>' +
+      '      <span class="mon-spacer"></span>' +
+      '      <div id="monMode"></div>' +
+      '    </div>' +
+      '    <div id="monPct"><div class="mon-empty">读取中…</div></div>' +
+      '  </div>' +
+      '  <div class="mon-card">' +
+      '    <h3>录像覆盖热力图</h3>' +
+      '    <div id="monHeat"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
       '  <div class="mon-card">' +
       '    <h3>断流清单 <span class="mon-sub">最近 48 小时 · 点档位筛选</span></h3>' +
@@ -179,6 +194,11 @@
         loadOverview();
       });
     });
+    $('#monMode').addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('button[data-mode]');
+      if (!b) return;
+      chartMode(b.dataset.mode);
+    });
     $$('#monOutFilter button').forEach(function (b) {
       b.addEventListener('click', function () {
         S.outFilter = b.dataset.bucket;
@@ -195,7 +215,7 @@
       S.ov = r;
       paintOverview();
     }).catch(function (e) {
-      var el = $('#monOv');
+      var el = $('#monKpis');
       if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
     });
   }
@@ -203,73 +223,168 @@
   function paintOverview() {
     var ov = S.ov && S.ov.overview;
     if (!ov) return;
-    var k = ov.kpi;
+    var s = ov.summary || {};
     var meta = $('#monOvMeta');
-    if (meta) meta.textContent = '范围 ' + fmtTime(ov.from) + ' → ' + fmtTime(ov.to) + ' · ' + (ov.channels || []).length + ' 路通道';
-    var html = '';
-    html += '<div class="mon-kpis">' +
-      kpi('在线时长（均）', fmtDur(k.onlineMs)) +
-      kpi('闲置时长（均）', fmtDur(k.idleMs)) +
-      kpi('在线率', pct(k.rate)) +
-      kpi('录像文件', String(k.files)) +
-      kpi('最长连续', fmtDur(k.longestRunMs)) +
-      kpi('最长断流', fmtDur(k.longestGapMs)) +
-      '</div>';
+    if (meta) meta.textContent = (ov.range_label || '') + '：' + String(ov.start_str || '').slice(5, 16) + ' → ' +
+      String(ov.end_str || '').slice(5, 16) + '（' + ov.bucket_count + (ov.single_day ? ' 个小时' : ' 天') + ' × ' + (s.channels || 0) + ' 个通道）';
 
-    // 通道对比
-    if ((ov.channels || []).length) {
-      html += '<h3 style="margin-top:14px">通道对比</h3><div class="mon-scroll"><table class="mon-table"><thead><tr>' +
-        '<th>通道</th><th class="num">在线率</th><th class="num">在线时长</th><th class="num">录像文件</th>' +
-        '<th class="num">最长连续</th><th class="num">最长断流</th><th class="num">最近一段</th></tr></thead><tbody>';
-      ov.channels.forEach(function (c) {
-        html += '<tr><td>' + esc(c.idx + ' · ' + c.name) + '</td>' +
-          '<td class="num">' + pct(c.rate) + '</td>' +
-          '<td class="num">' + fmtDur(c.onlineMs) + '</td>' +
-          '<td class="num">' + c.files + '</td>' +
-          '<td class="num">' + fmtDur(c.longestRunMs) + '</td>' +
-          '<td class="num">' + fmtDur(c.longestGapMs) + '</td>' +
-          '<td class="num">' + (c.lastTs ? fmtTime(c.lastTs) : '—') + '</td></tr>';
-      });
-      html += '</tbody></table></div>';
-    } else {
-      html += '<div class="mon-empty">还没有启用的通道</div>';
-    }
+    setHtml('#monKpis', '<div class="mon-kpis">' +
+      kpi('在线时长', s.online_str || '—', '每通道') +
+      kpi('闲置时长', s.idle_str || '—', '每通道') +
+      kpi('在线率', (s.online_pct == null ? '' : s.online_pct.toFixed(1)), '%') +
+      kpi('录像文件', s.files || 0, '个') +
+      kpi('最长连续', s.longest_str || '—', '') +
+      kpi('最长断流', s.longest_gap_str || '无', '') +
+      '</div>');
 
-    // 每日在线率
-    if ((ov.daily || []).length) {
-      html += '<h3 style="margin-top:14px">每日在线率</h3><div class="mon-bars">';
-      ov.daily.forEach(function (d) {
-        var p = Math.max(0, Math.min(1, Number(d.rate) || 0));
-        html += '<div class="mon-bar-row"><div class="mon-bar-lab"><span>' + esc(d.date) + '</span>' +
-          '<b>' + pct(p) + ' · ' + fmtDur(d.onlineMs) + '</b></div>' +
-          '<div class="mon-bar-track"><div class="mon-bar"><i style="height:' + Math.round(p * 100) + '%"></i></div></div></div>';
-      });
-      html += '</div>';
-    }
+    setHtml('#monChans', chanBars(ov.channels || []));
 
-    // 覆盖热力图
-    if ((ov.heatmap || []).length) {
-      var hours = [];
-      for (var h = 0; h < 24; h++) hours.push('<span>' + h + '</span>');
-      html += '<h3 style="margin-top:14px">覆盖热力图 <span class="mon-sub">每格 = 该小时有录像的时间占比</span></h3>' +
-        '<div class="mon-heat"><div class="mon-heat-hours">' + hours.join('') + '</div>';
-      ov.heatmap.forEach(function (row) {
-        html += '<div class="mon-heat-row"><div class="mon-heat-name" title="' + esc(row.name) + '">' + esc(row.idx + ' ' + row.name) + '</div><div class="mon-heat-cells">';
-        (row.cells || []).forEach(function (c) {
-          var r = Math.max(0, Math.min(1, Number(c.ratio) || 0));
-          var bg = r <= 0 ? 'var(--panel-3)' : 'rgba(37,181,106,' + (0.18 + 0.78 * r).toFixed(2) + ')';
-          html += '<div class="mon-heat-cell" title="' + pad2(c.hour) + ' 时 · ' + pct(r) + '" style="background:' + bg + '"></div>';
-        });
-        html += '</div></div>';
-      });
-      html += '</div>';
-    }
-    var host = $('#monOv');
-    if (host) host.innerHTML = html;
+    var pt = $('#monPctTitle');
+    if (pt) pt.textContent = ov.single_day ? '每小时在线率' : '每日在线率';
+    setHtml('#monMode', chartChips(ov));
+    setHtml('#monPct', '<div class="mon-legend">' +
+      '<span><i style="background:var(--ok)"></i>在线</span>' +
+      '<span><i style="background:var(--panel-3)"></i>闲置</span></div>' +
+      pctChart(ov));
+
+    setHtml('#monHeat', heatTable(ov.heat || {}, ov));
   }
 
-  function kpi(label, val) {
-    return '<div class="mon-kpi"><b>' + esc(val) + '</b><span>' + esc(label) + '</span></div>';
+  function setHtml(sel, html) { var el = $(sel); if (el) el.innerHTML = html; }
+
+  function clampPct(x) { return Math.max(0, Math.min(100, Number(x) || 0)); }
+
+  function kpi(label, val, unit) {
+    return '<div class="mon-kpi"><b>' + esc(val) + (unit ? ' <em>' + esc(unit) + '</em>' : '') + '</b><span>' + esc(label) + '</span></div>';
+  }
+
+  /* 柱状图：每根柱 = 该桶在线率（0–100 竖柱，绿色堆叠）。 */
+  function barChart(bars) {
+    if (!bars || !bars.length) return '<div class="mon-empty">没有数据</div>';
+    var n = bars.length;
+    var skip = Math.max(1, Math.ceil(n / 12));
+    var cols = '', xl = '';
+    bars.forEach(function (b, i) {
+      var p = clampPct(b.online_pct);
+      var tip = b.label + '：在线率 ' + p.toFixed(1) + '%，' + (b.files || 0) + ' 个文件';
+      cols += '<div class="mon-chart-col" title="' + esc(tip) + '"><div class="bar' + ((b.files || 0) ? '' : ' empty') + '">' +
+        '<i style="height:' + p.toFixed(1) + '%"></i></div></div>';
+      var show = (i % skip === 0) || i === n - 1;
+      xl += '<span class="' + (show ? '' : 'blank') + '">' + esc(b.label) + '</span>';
+    });
+    return '<div class="mon-chart"><div class="mon-chart-cols">' + cols + '</div>' +
+      '<div class="mon-chart-x">' + xl + '</div></div>';
+  }
+
+  function barsAvg(bars) {
+    var on = 0, tot = 0;
+    (bars || []).forEach(function (b) { on += b.online_sec || 0; tot += b.bucket_sec || 0; });
+    return tot ? 100 * on / tot : null;
+  }
+
+  function chartStack(d) { return !d.single_day && ((d.day_labels || []).length > 7); }
+
+  function pctChart(d) {
+    var groups = d.bars_by_channel || [];
+    if (!groups.length) return barChart(d.bars);
+    if (S.chartMode === 'sum') return barChart(d.bars);
+    var html = '<div class="mon-chartgrps' + (chartStack(d) ? ' stack' : '') + '">';
+    groups.forEach(function (g) {
+      var avg = barsAvg(g.bars);
+      var sub = avg == null ? '' : '平均 ' + avg.toFixed(1) + '%';
+      html += '<div class="mon-chartgrp"><div class="mon-grp-hd">' +
+        '<span class="nm" title="' + esc(g.channel || '') + '">' + esc(g.label || g.channel) + '</span>' +
+        (sub ? '<span class="v">' + esc(sub) + '</span>' : '') + '</div>' +
+        barChart(g.bars) + '</div>';
+    });
+    return html + '</div>';
+  }
+
+  function heatBg(v) {
+    if (v === null || v === undefined) return 'transparent';
+    if (v <= 0.001) return 'var(--heat-0)';
+    if (v < 0.2) return 'var(--heat-1)';
+    if (v < 0.4) return 'var(--heat-2)';
+    if (v < 0.6) return 'var(--heat-3)';
+    if (v < 0.8) return 'var(--heat-4)';
+    return 'var(--heat-5)';
+  }
+
+  function heatBlock(rows, cols, cells, title, sub, rowH) {
+    var h = '';
+    if (title) {
+      h += '<div class="mon-grp-hd"><span class="nm" title="' + esc(title) + '">' + esc(title) + '</span>' +
+        (sub ? '<span class="v">' + esc(sub) + '</span>' : '') + '</div>';
+    }
+    h += '<div class="mon-heatwrap"><table class="mon-heat-table" style="--heat-h:' + rowH + 'px"><thead><tr><th class="rowh"></th>';
+    cols.forEach(function (c) { h += '<th>' + esc(c) + '</th>'; });
+    h += '</tr></thead><tbody>';
+    rows.forEach(function (r, ri) {
+      h += '<tr><th class="rowh">' + esc(r) + '</th>';
+      (cells[ri] || []).forEach(function (v, ci) {
+        var tip = r + ' ' + (cols[ci] || '') + (v == null ? '：无数据' : '：' + (v * 100).toFixed(0) + '% 在录');
+        h += '<td style="background:' + heatBg(v) + '" title="' + esc(tip) + '"></td>';
+      });
+      h += '</tr>';
+    });
+    return h + '</tbody></table></div>';
+  }
+
+  function cellsAvg(cells) {
+    var s = 0, n = 0;
+    (cells || []).forEach(function (line) {
+      (line || []).forEach(function (v) { if (v != null) { s += v; n++; } });
+    });
+    return n ? s / n : null;
+  }
+
+  function heatTable(heat, ov) {
+    var rows = heat.rows || [];
+    var cols = heat.cols || [];
+    var cells = heat.cells || [];
+    var groups = heat.by_channel || [];
+    if (!rows.length) return '<div class="mon-empty">没有数据</div>';
+    var rowH = rows.length <= 6 ? 30 : (rows.length <= 12 ? 24 : 18);
+    var h = '<div class="mon-legend">' +
+      '<span><i style="background:var(--heat-0)"></i>无录像</span>' +
+      '<span><i style="background:var(--heat-2)"></i>一半</span>' +
+      '<span><i style="background:var(--heat-5)"></i>整小时</span></div>';
+    if (groups.length && S.chartMode === 'channel') {
+      h += '<div class="mon-heatgrps' + (chartStack(ov) ? ' stack' : '') + '">';
+      groups.forEach(function (g) {
+        var avg = cellsAvg(g.cells);
+        var sub = avg == null ? '' : '平均 ' + Math.round(avg * 100) + '%';
+        h += '<div class="mon-heatgrp">' + heatBlock(rows, cols, g.cells || [], g.label || g.channel, sub, rowH) + '</div>';
+      });
+      return h + '</div>';
+    }
+    return h + heatBlock(rows, cols, cells, '', '', rowH);
+  }
+
+  function chanBars(list) {
+    if (!list.length) return '<div class="mon-empty">还没有启用的通道</div>';
+    return list.map(function (c) {
+      var p = clampPct(c.online_pct);
+      var cls = p >= 95 ? '' : (p >= 70 ? ' warn' : ' bad');
+      return '<div class="mon-chanbar"><span class="nm" title="' + esc(c.channel || c.name) + '">' +
+        esc(c.label || c.name) + '</span>' +
+        '<span class="track"><i class="' + cls + '" style="width:' + p.toFixed(1) + '%"></i></span>' +
+        '<span class="val">' + p.toFixed(1) + '% · ' + esc(c.online_str || '') + ' · ' + (c.files || 0) + ' 个</span></div>';
+    }).join('');
+  }
+
+  function chartChips(ov) {
+    if (!(ov.bars_by_channel || []).length) return '';
+    var on = function (k) { return S.chartMode === k ? ' active' : ''; };
+    return '<div class="mon-seg">' +
+      '<button type="button" data-mode="channel"' + on('channel') + '>按通道</button>' +
+      '<button type="button" data-mode="sum"' + on('sum') + '>汇总</button></div>';
+  }
+
+  function chartMode(mode) {
+    S.chartMode = mode === 'sum' ? 'sum' : 'channel';
+    try { localStorage.setItem('onenvr.chartMode', S.chartMode); } catch (e) {}
+    paintOverview();
   }
 
   function loadOutages() {
@@ -717,39 +832,247 @@
     });
   }
 
-  /* ---------- 3.4 配置备份（#panel-backup）：本机快照 + JSON 导出/导入 ---------- */
+  /* ---------- 3.4 配置备份（#panel-backup）：设置 + 对象存储 + 单 JSON + 本机快照 ---------- */
+  var REASON_LABEL = { manual: '手动', scheduled: '定时', 'pre-restore': '恢复前自动', imported: '导入' };
+  var SOURCE_LABEL = { local: '本机', s3: '对象存储', both: '本机 + 对象存储' };
+
+  function fieldSelect(id, label, val, options) {
+    var html = '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<select id="' + id + '">';
+    options.forEach(function (o) {
+      html += '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+    });
+    html += '</select></div>';
+    return html;
+  }
+  function fieldPass(id, label, hasSecret) {
+    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<input type="password" id="' + id + '" value="" autocomplete="new-password" placeholder="' +
+      (hasSecret ? '已设置（留空则保持不变）' : '未设置') + '"></div>';
+  }
+  function fieldArea(id, label, val, hint) {
+    return '<div class="mon-field" style="grid-column:1/-1"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<textarea id="' + id + '" rows="3" spellcheck="false">' + esc(val || '') + '</textarea>' +
+      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
+  }
+  function weekdayToggles(cfg) {
+    var days = (cfg.backup_weekdays || []).map(Number);
+    var names = ['一', '二', '三', '四', '五', '六', '日'];
+    var html = '<div class="mon-field"><label>备份星期</label><div class="wd-group">';
+    for (var i = 1; i <= 7; i++) {
+      html += '<label class="wd-item"><input type="checkbox" class="bkwd" value="' + i + '"' +
+        (days.indexOf(i) >= 0 ? ' checked' : '') + '> 周' + names[i - 1] + '</label>';
+    }
+    html += '</div></div>';
+    return html;
+  }
+
   function enterBackupPanel() {
     var host = $('#panel-backup');
     if (!host) return;
     if (!isAdmin()) { host.innerHTML = notice('配置备份', '仅管理员可以查看与操作配置备份'); return; }
     host.innerHTML = cfgHead('配置备份',
-        '<button class="tb-btn" id="btnConfigBackup" type="button">导出配置（JSON）</button>' +
-        '<button class="tb-btn" id="btnConfigRestore" type="button">导入配置（JSON）</button>' +
-        '<input type="file" id="fileConfigRestore" accept=".json,application/json" style="display:none">' +
-        '<button class="tb-btn primary" id="monBkNew" type="button">立即备份</button>') +
-      card('本机快照 <span class="hint">tar.gz · 落在服务端 backups/，保留最近 20 份</span>',
+        '<button class="tb-btn" id="bkSave" type="button">保存设置</button>' +
+        '<button class="tb-btn" id="bkTest" type="button">测试对象存储</button>' +
+        '<button class="tb-btn" id="bkImport" type="button">导入备份</button>' +
+        '<input type="file" id="fileBkImport" accept=".json,application/json" style="display:none">' +
+        '<button class="tb-btn primary" id="bkNow" type="button">立即备份</button>') +
+      card('备份设置', '<div id="bkSetForm"><div class="mon-empty">读取中…</div></div>') +
+      card('对象存储（S3）', '<div id="bkS3Form"><div class="mon-empty">读取中…</div></div>') +
+      card('备份记录 <span class="hint">单 JSON · 本机与对象存储合并</span>',
+        '<div id="bkJsonList"><div class="mon-empty">读取中…</div></div>') +
+      card('本机快照 <span class="hint">tar.gz · 服务端 backups/，保留最近 20 份</span>',
         '<div id="monBk"><div class="mon-empty">读取中…</div></div>') +
-      card('导出 / 导入 <span class="hint">JSON · 可一键恢复，也能搬到另一台</span>',
-        '<p class="cf-note-line">导出打包 nvr.conf 与通道、用户、录像计划、设置四张表（摄像机密码为密文，密钥不随包导出）。' +
-        '导入会<b>整体覆盖</b>当前配置并立即生效，端口 / 时区类改动需重启应用才完全生效。</p>') +
-      '<div class="cfg-foot"><span class="hint">两件事不一样：本机快照留档用（不含录像与运行数据，恢复请走「导入配置」或手工回填 settings.json）；JSON 导出件才是能一键导入的那份。</span></div>';
+      '<div class="cfg-foot"><span class="hint">单 JSON 备份能一键恢复、搬到另一台、上对象存储；本机 tar.gz 快照只作留档，恢复走「备份记录」里的恢复按钮。</span></div>';
 
-    $('#monBkNew').addEventListener('click', function () {
-      api('POST', '/api/monitor/backups', {}).then(function (r) {
-        toast('已生成备份：' + r.item.name);
-        loadBackups();
+    $('#bkSave').addEventListener('click', saveBackupSettings);
+    $('#bkTest').addEventListener('click', testS3);
+    $('#bkNow').addEventListener('click', doBackupNow);
+    $('#bkImport').addEventListener('click', function () { $('#fileBkImport').click(); });
+    $('#fileBkImport').addEventListener('change', doImportBackup);
+
+    loadBackupSettings();
+    loadJsonList();
+    loadBackups();
+  }
+
+  function loadBackupSettings() {
+    api('GET', '/api/monitor/backup/settings').then(function (r) {
+      paintBackupSettings(r);
+    }).catch(function (e) {
+      var el = $('#bkSetForm');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
+    });
+  }
+
+  function paintBackupSettings(r) {
+    var c = r.config || {};
+    var setEl = $('#bkSetForm');
+    if (setEl) {
+      var next = '<p class="cf-note-line">下次自动备份：' + esc(r.next || '—') + '</p>';
+      setEl.innerHTML = next + '<div class="mon-form">' +
+        fieldToggle('bkEnabled', '启用每日自动备份', !!c.backup_enabled) +
+        fieldSelect('bkTarget', '落点', c.backup_target, [
+          ['local', '本机目录'], ['s3', '对象存储'], ['both', '两者都要'],
+        ]) +
+        fieldTime('bkTime', '备份时间', c.backup_time) +
+        weekdayToggles(c) +
+        fieldNum('bkKeep', '本机保留份数', c.backup_keep, '超出的自动删最旧', 1, 365) +
+        fieldToggle('bkIncCfg', '包含系统配置（通道/用户/计划/设置/nvr.conf）', c.backup_include_config !== false) +
+        fieldArea('bkExtra', '额外文件（每行一个绝对路径）', (c.backup_extra_files || []).join('\n'),
+          '单个不超过 2 MB，读不到会自动跳过') +
+        '</div>';
+    }
+    var s3El = $('#bkS3Form');
+    if (s3El) {
+      var onlyLocal = String(c.backup_target || 'local') === 'local';
+      s3El.innerHTML =
+        (onlyLocal ? '<p class="cf-note-line">当前落点是「本机目录」，以下参数在切换到对象存储后才生效。</p>' : '') +
+        '<div class="mon-form">' +
+        fieldText('s3Endpoint', '服务地址', c.s3_endpoint, '如 https://s3.example.com') +
+        fieldText('s3Region', '区域', c.s3_region || 'us-east-1') +
+        fieldText('s3Bucket', 'Bucket', c.s3_bucket) +
+        fieldText('s3Prefix', '前缀（可选）', c.s3_prefix, '如 onenvr/') +
+        fieldText('s3AccessKey', 'Access Key', c.s3_access_key) +
+        fieldPass('s3SecretKey', 'Secret Key', r.hasSecret) +
+        fieldToggle('s3PathStyle', '路径风格访问（Path-Style）', c.s3_path_style !== false) +
+        fieldToggle('s3VerifySsl', '校验 SSL 证书', c.s3_verify_ssl !== false) +
+        fieldNum('s3Keep', '对象存储保留份数', c.s3_keep, '', 1, 365) +
+        '</div>';
+    }
+  }
+
+  function collectBackupSettings() {
+    var b = {};
+    var en = $('#bkEnabled'); if (en) b.backup_enabled = !!en.checked;
+    var tgt = $('#bkTarget'); if (tgt) b.backup_target = tgt.value;
+    var tm = $('#bkTime'); if (tm) b.backup_time = tm.value.trim();
+    var wd = $$('.bkwd').filter(function (x) { return x.checked; }).map(function (x) { return parseInt(x.value, 10); });
+    b.backup_weekdays = wd;
+    var keep = $('#bkKeep'); if (keep) b.backup_keep = parseInt(keep.value, 10) || 0;
+    var incCfg = $('#bkIncCfg'); if (incCfg) b.backup_include_config = !!incCfg.checked;
+    var extra = $('#bkExtra'); if (extra) b.backup_extra_files = extra.value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+
+    var ep = $('#s3Endpoint'); if (ep) b.s3_endpoint = ep.value.trim();
+    var rg = $('#s3Region'); if (rg) b.s3_region = rg.value.trim();
+    var bk = $('#s3Bucket'); if (bk) b.s3_bucket = bk.value.trim();
+    var px = $('#s3Prefix'); if (px) b.s3_prefix = px.value.trim();
+    var ak = $('#s3AccessKey'); if (ak) b.s3_access_key = ak.value.trim();
+    var sk = $('#s3SecretKey');
+    if (sk && sk.value.trim()) b.s3_secret_key = sk.value.trim();  // 留空 = 不覆盖
+    var ps = $('#s3PathStyle'); if (ps) b.s3_path_style = !!ps.checked;
+    var vs = $('#s3VerifySsl'); if (vs) b.s3_verify_ssl = !!vs.checked;
+    var skp = $('#s3Keep'); if (skp) b.s3_keep = parseInt(skp.value, 10) || 0;
+    return b;
+  }
+
+  function saveBackupSettings() {
+    var b = collectBackupSettings();
+    if (!b.backup_weekdays.length) { toast('至少勾选一个备份星期', true); return; }
+    if (b.backup_time && !/^\d{1,2}:\d{2}$/.test(b.backup_time)) { toast('备份时间格式应为 HH:MM', true); return; }
+    api('PUT', '/api/monitor/backup/settings', b).then(function (r) {
+      toast('设置已保存');
+      paintBackupSettings(r);
+      loadJsonList();
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  function testS3() {
+    saveBackupSettingsSilently(function () {
+      api('POST', '/api/monitor/backup/s3-test', {}).then(function (r) {
+        toast(r.ok ? (r.message || '连接正常') : r.error, !r.ok);
       }).catch(function (e) { toast(e.message, true); });
     });
-    $('#btnConfigBackup').addEventListener('click', function () {
-      if (window.__nvrApp && window.__nvrApp.exportConfig) window.__nvrApp.exportConfig();
+  }
+  function saveBackupSettingsSilently(done) {
+    var b = collectBackupSettings();
+    api('PUT', '/api/monitor/backup/settings', b).then(function (r) {
+      paintBackupSettings(r);
+      if (done) done();
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  function doBackupNow() {
+    var btn = $('#bkNow');
+    if (btn) btn.disabled = true;
+    api('POST', '/api/monitor/backup/now', {}).then(function (r) {
+      if (r.ok) {
+        toast('已生成备份：' + r.file);
+        if (r.warnings && r.warnings.length) toast('部分内容跳过：' + r.warnings.join('；'), true);
+      } else {
+        toast(r.error, true);
+      }
+      loadJsonList();
+      if (btn) btn.disabled = false;
+    }).catch(function (e) { toast(e.message, true); if (btn) btn.disabled = false; });
+  }
+
+  function doImportBackup(e) {
+    var f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var content = String(reader.result);
+      var name = f.name;
+      if (!confirm('导入 ' + name + '？会写入备份目录（不覆盖现有配置）。')) return;
+      api('POST', '/api/monitor/backup/import', { name: name, content: content }).then(function (r) {
+        if (r.ok) { toast('已导入：' + r.file); loadJsonList(); }
+        else toast(r.error, true);
+      }).catch(function (er) { toast(er.message, true); });
+    };
+    reader.readAsText(f);
+  }
+
+  function loadJsonList() {
+    api('GET', '/api/monitor/backup/list?limit=100').then(function (r) {
+      paintJsonList(r.items || []);
+    }).catch(function (e) {
+      var el = $('#bkJsonList');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
     });
-    $('#btnConfigRestore').addEventListener('click', function () { $('#fileConfigRestore').click(); });
-    $('#fileConfigRestore').addEventListener('change', function (e) {
-      var f = e.target.files && e.target.files[0];
-      if (f && window.__nvrApp && window.__nvrApp.restoreConfig) window.__nvrApp.restoreConfig(f);
-      e.target.value = '';
+  }
+
+  function paintJsonList(items) {
+    var el = $('#bkJsonList');
+    if (!el) return;
+    if (!items.length) {
+      el.innerHTML = '<div class="mon-empty">还没有单 JSON 备份，点「立即备份」生成一份，或「导入备份」搬一份过来</div>';
+      return;
+    }
+    var html = '<div class="mon-scroll"><table class="mon-table"><thead><tr>' +
+      '<th>文件</th><th>来源</th><th>原因</th><th class="num">大小</th><th>时间</th><th class="num">操作</th>' +
+      '</tr></thead><tbody>';
+    items.forEach(function (it) {
+      html += '<tr><td>' + esc(it.file) + '</td>' +
+        '<td>' + esc(SOURCE_LABEL[it.source] || it.source) + '</td>' +
+        '<td>' + esc(REASON_LABEL[it.reason] || it.reason || '—') + '</td>' +
+        '<td class="num">' + Math.max(1, Math.round(it.size / 1024)) + ' KB</td>' +
+        '<td>' + esc(it.time_str || '—') + '</td><td class="num">' +
+        '<a class="mon-btn" href="/api/monitor/backup/export/' + encodeURIComponent(it.file) + '" download>导出</a> ' +
+        '<button class="mon-btn" data-jrestore="' + esc(it.file) + '" type="button">恢复</button> ' +
+        '<button class="mon-btn danger" data-jdel="' + esc(it.file) + '" type="button">删除</button></td></tr>';
     });
-    loadBackups();
+    html += '</tbody></table></div>';
+    el.innerHTML = html;
+    $$('#bkJsonList [data-jdel]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!confirm('删除备份 ' + b.dataset.jdel + '？本机与对象存储上的同名文件都会被删。')) return;
+        api('DELETE', '/api/monitor/backup/' + encodeURIComponent(b.dataset.jdel)).then(function (r) {
+          toast(r.ok ? '已删除' : r.error, !r.ok);
+          loadJsonList();
+        }).catch(function (e) { toast(e.message, true); });
+      });
+    });
+    $$('#bkJsonList [data-jrestore]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!confirm('用 ' + b.dataset.jrestore + ' 恢复配置？\n当前配置会整体覆盖（备份设置除外），写入后立即生效。')) return;
+        api('POST', '/api/monitor/backup/restore', { name: b.dataset.jrestore }).then(function (r) {
+          if (r.ok) toast('已恢复（建议重启应用）');
+          else toast(r.error, true);
+        }).catch(function (e) { toast(e.message, true); });
+      });
+    });
   }
 
   function loadBackups() {

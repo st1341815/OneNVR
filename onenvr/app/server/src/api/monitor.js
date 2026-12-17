@@ -26,6 +26,7 @@ const monitor = require('../sys/monitor');
 const notify = require('../sys/notify');
 const upstream = require('../sys/upstream');
 const backup = require('../sys/backup');
+const backupJson = require('../sys/backup-json');
 const stats = require('../sys/stats');
 
 const RANGES = ['today', 'yesterday', '7d', '30d'];
@@ -224,6 +225,74 @@ function routes(app, deps) {
     if (!backup.remove(cfg, name)) throw new HttpError(404, '备份文件不存在');
     audit(ctx, me, 'monitor-backup-del', name, '删除配置备份');
     return { ok: true };
+  });
+
+  /* ---------------- 单 JSON 备份（对齐 erm：设置 / 对象存储 / 定时 / 恢复） ---------------- */
+
+  app.get('/api/monitor/backup/settings', (ctx) => {
+    requireRole(ctx, ['admin']);
+    return backupJson.toPublic();
+  });
+
+  app.put('/api/monitor/backup/settings', (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const v = backupJson.writeCfg(ctx.body || {});
+    audit(ctx, me, 'backup-settings', 'backup.cfg',
+      (v.backup_enabled ? '开启' : '关闭') + ' / 落点 ' + v.backup_target);
+    return backupJson.toPublic();
+  });
+
+  app.post('/api/monitor/backup/s3-test', async (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const r = await backupJson.s3Test();
+    audit(ctx, me, 'backup-s3-test', 'backup.cfg', r.ok ? '连接正常' : r.error);
+    return r;
+  });
+
+  app.post('/api/monitor/backup/now', async (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const r = await backupJson.runBackup(cfg, 'manual', deps.version, Date.now());
+    audit(ctx, me, 'backup-now', r.file || '', r.ok ? ('生成单 JSON 备份（' + r.size + ' 字节）') : r.error);
+    return r;
+  });
+
+  app.get('/api/monitor/backup/list', async (ctx) => {
+    requireRole(ctx, ['admin']);
+    const limit = Math.min(200, Math.max(10, parseInt(ctx.query.limit, 10) || 100));
+    const items = await backupJson.listBackups(cfg, limit);
+    return { ok: true, items, target: backupJson.target() };
+  });
+
+  app.get('/api/monitor/backup/export/:name', async (ctx) => {
+    requireRole(ctx, ['admin']);
+    const r = await backupJson.exportText(cfg, ctx.params.name);
+    if (!r.ok) throw new HttpError(404, r.error);
+    ctx.res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    ctx.res.setHeader('Content-Disposition', 'attachment; filename="' + encodeURIComponent(r.file) + '"');
+    ctx.res.end(r.content);
+    return undefined;
+  });
+
+  app.post('/api/monitor/backup/import', async (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const b = ctx.body || {};
+    const r = await backupJson.importFile(cfg, b.name, b.content, deps.version);
+    if (r.ok) audit(ctx, me, 'backup-import', r.file, '导入单 JSON 备份（' + r.size + ' 字节）');
+    return r;
+  });
+
+  app.post('/api/monitor/backup/restore', async (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const r = await backupJson.restore(cfg, (ctx.body || {}).name, deps.version);
+    if (r.ok) audit(ctx, me, 'backup-restore', r.restored_from, '从单 JSON 备份恢复配置');
+    return r;
+  });
+
+  app.del('/api/monitor/backup/:name', async (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const r = await backupJson.remove(cfg, ctx.params.name);
+    if (r.ok) audit(ctx, me, 'backup-del', r.deleted, '删除单 JSON 备份');
+    return r;
   });
 
   /* ---------------- 日志（倒序） ---------------- */

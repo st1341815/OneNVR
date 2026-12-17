@@ -3,7 +3,7 @@
 自有内核的网络录像应用（Node.js，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR 录像监控（erm）」迁入的录像监控能力，单个进程、单个界面、单个 fpk。
 
-- 应用名：`onenvr`　版本：`2.1.3`（manifest）
+- 应用名：`onenvr`　版本：`2.1.4`（manifest）
 - 后端：`app/server/src`（纯 Node ≥ 22.5，无需 npm install）
 - 前端：`app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`app/server/media/{ffmpeg,mediamtx}`（**不入库**，见下）
@@ -28,7 +28,9 @@ onenvr/                 ← fnpack 打包源目录（app/ 里的东西会落到 
     sys/upstream.js     源端巡检（外部 /health 或自身健康）
     sys/notify.js       多渠道推送：钉钉（加签）/ 飞书 / 企微 / SMTP / 通用 Webhook
     sys/backup.js       配置备份（tar.gz，本地目录落点）
-  app/server/public/    前端；monitor.js + monitor.css 负责「概况」「日志」两页与配置页的巡检/推送/备份面板，其余仍在 app.js
+    sys/backup-json.js  单 JSON 备份（定时 / 列表 / 恢复 pre-restore / 删除 / 导出 / 导入 / S3 落点）
+    util/s3.js          零依赖 S3 客户端（AWS SigV4：Head/Put/Get/List/Delete）
+  app/server/public/    前端；monitor.js + monitor.css 负责「统计」「日志」两页与配置页的巡检/推送/备份面板，其余仍在 app.js
 test/selftest.js        node --test 自检（19 项）
 build.sh                一键构建 .fpk
 ```
@@ -86,7 +88,10 @@ sudo appcenter-cli install-fpk dist/onenvr.fpk --volume-id 1 --yes
 - 推送走 `notify.push(event, ...)`，受免打扰时段与事件开关约束；被跳过时不推进 `lastPushAt`，
   下一轮会再试。
 - 日报、源端巡检（`url` 留空 = 巡检自己的引擎/通道健康，填了 = 探外部 `/health` 并单判授权到期）。
-- 备份只落本地目录（tar.gz），没有搬 erm 的 S3 那一套。
+- 备份两条腿：`sys/backup.js` 的 tar.gz 本机快照留档（原有）；`sys/backup-json.js` 的
+  **单 JSON 备份**（对齐 erm：设置 / 每日定时 / 列表 / 恢复（先自动 pre-restore）/ 删除 /
+  导出 / 导入 / 保留份数，落点可选本机目录、对象存储（S3）或两者）。恢复时 `backup.cfg`
+  属保护名单不回退。
 - 日志接口按**记录倒序**返回（行首时间戳切块 → 反转块序、块内顺序保持），老接口 `order=asc` 仍可取原文。
 
 ## 自测

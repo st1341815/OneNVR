@@ -2,6 +2,51 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.4 — 复刻 ERM「备份」页 + 「概览」升「统计」
+
+**两块改动**：① 顶栏「概况」更名「统计」，把 erm「概览」的页面结构与交互整套复刻进来并与
+原有概览融合；② 配置备份在原有 tar.gz 本机快照之上，完整补上 erm「备份」的全部能力
+（单 JSON 备份、定时、对象存储 S3、列表 / 恢复 / 删除 / 导出 / 导入）。
+
+### ① 统计（原概况）
+
+- `sys/stats.js` `computeOverview` 扩展（对齐 ERM stats 口径）：
+  - `summary`：`online_str` / `idle_str` / `longest_str` / `longest_gap_str` / `online_pct`
+    / `files` / `channels` / `missing_channels` …；
+  - `channels`（逐通道同上）、`bars`（汇总柱）、`bars_by_channel`（分通道柱），
+    单日=小时桶 / 多日=天桶；`heat`：单日 通道×小时、多日 天×小时（另附 `by_channel`）；
+  - `single_day` / `day_labels` / `bucket_count` / `range_label` / `span_sec`；
+  - `channelStats` 新增 `gapCount`（按 `floorMs` 计 ≥ 阈值的断流段数）。
+- 前端 `paintOverview` 重写：KPI 格子（在线时长 / 闲置 / 在线率 / 录像文件 / 最长连续 /
+  最长断流，带单位）；在线率柱状图（按通道 / 汇总切换）；覆盖热力图（单日 / 多日 + 切换）；
+  通道对比横条；断流清单（分档筛选）。
+- CSS 新增 `.mon-chart*` / `.mon-heat*` / `.mon-chanbar` / `.mon-kpi*` 等。
+- `index.html` 顶栏「概况」→「统计」，面板标题「录像统计」。
+
+### ② 配置备份（复刻 ERM 备份页）
+
+- `util/s3.js` **新增**：零依赖 S3 客户端（纯 `http/https` + `crypto` 实现 AWS SigV4；
+  HeadBucket / PutObject / GetObject / HeadObject / ListObjectsV2 / DeleteObject）。
+- `sys/backup-json.js` **新增**：单 JSON 备份
+  - `backup.cfg` 设置（`backup_enabled` / `backup_time` / `backup_weekdays` / `backup_keep` /
+    `backup_target` local|s3|both / `backup_dir` / `backup_include_config` / `backup_extra_files`
+    / `s3_*`），`writeCfg` 先读后合（留空的 `s3_secret_key` 不会被默认值抹掉）；
+  - `runBackup`（manual/scheduled/pre-restore，本地 + S3、失败回退提醒、prune 保留份数）、
+    `listBackups`（本地与 S3 合并去重）、`restore`（**恢复前自动 pre-restore 备份**、
+    `backup.cfg` 走保护名单不回退）、`remove`、`exportText`、`importFile`、`s3Test`、
+    `backupDue` / `nextBackupStr`；
+  - 文件名校验 `onenvr-backup-YYYYMMDD-HHMMSS(-N)?.json`（防穿越）。
+- `api/monitor.js` 新增 8 条路由：`GET|PUT /api/monitor/backup/settings`、`POST .../s3-test`、
+  `POST .../now`、`GET .../list`、`GET .../export/:name`、`POST .../import`、
+  `POST .../restore`、`DELETE .../:name`（原 tar.gz 的 `/api/monitor/backups*` 保留不动）。
+- `sys/monitor.js` 心跳新增：`backupJson.backupDue()` → `runBackup(..., 'scheduled', ...)`。
+- 前端 `enterBackupPanel` 重写：备份设置卡片（启用 / 落点 / 时间 / 星期 / 保留 / 含系统配置 /
+  额外文件）、对象存储卡片（endpoint/region/bucket/prefix/AK/SK/path-style/SSL/keep）、
+  备份记录列表（本机+S3 来源、原因、大小、时间；导出 / 恢复 / 删除）、**本机 tar.gz 快照保留**；
+  工具栏：保存设置 / 测试对象存储 / 导入备份 / 立即备份。
+- CSS 补 `.mon-field textarea`、`.wd-group` / `.wd-item`（星期横排勾选）。
+- `README.md` 同步（文件清单、备份能力说明）。
+
 ## 2.1.3 — 版本号在界面上「一眼可见」
 
 **现象**：找不到软件版本在哪；系统信息面板里只有「软件版本」一行小字，顶栏副标题是

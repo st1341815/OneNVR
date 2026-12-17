@@ -21,6 +21,7 @@ const log = require('../util/log');
 const stats = require('./stats');
 const notify = require('./notify');
 const upstream = require('./upstream');
+const backupJson = require('./backup-json');
 
 const CFG_KEY = 'monitor.cfg';
 const STATE_KEY = 'monitor.state';
@@ -428,6 +429,13 @@ async function tick(deps) {
     if (cfg.daily.enabled && isDailyDue(cfg, st, now)) {
       await runDaily(deps, { now });
     }
+
+    // 定时配置备份（对齐 erm）：backup_enabled + 每日到点一次
+    try {
+      if (backupJson.backupDue()) {
+        await backupJson.runBackup(deps.cfg, 'scheduled', deps.version, now);
+      }
+    } catch (e) { log.warn('定时备份异常：' + e.message); }
   } catch (e) {
     log.warn('监控心跳异常：' + e.message);
   } finally {

@@ -65,14 +65,19 @@
 .mon-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px 14px}
 .mon-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .mon-field label{font-size:12px;color:var(--txt-2)}
-.mon-field input,.mon-field select{background:var(--bg-2);border:1px solid var(--line);border-radius:6px;
+.mon-field input,.mon-field select,.mon-field textarea{background:var(--bg-2);border:1px solid var(--line);border-radius:6px;
   color:var(--txt);padding:6px 8px;font-size:13px;width:100%}
-.mon-field input:focus,.mon-field select:focus{outline:0;border-color:var(--accent)}
+.mon-field textarea{resize:vertical;min-height:52px;font-family:inherit;line-height:1.5}
+.mon-field input:focus,.mon-field select:focus,.mon-field textarea:focus{outline:0;border-color:var(--accent)}
 .mon-field .hint{font-size:11px;color:var(--txt-3)}
 .mon-field.inline{flex-direction:row;align-items:center;gap:8px}
 .mon-field.inline label{white-space:nowrap}
 /* 勾选框别吃上面那条 width:100% */
 .mon-field input[type=checkbox]{width:15px;height:15px;min-width:15px;flex:none;padding:0;accent-color:var(--accent)}
+/* 备份星期横排 */
+.wd-group{display:flex;flex-wrap:wrap;gap:4px 12px}
+.wd-item{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--txt-2);white-space:nowrap;cursor:pointer}
+.wd-item input{width:14px;height:14px;min-width:14px;flex:none;padding:0;accent-color:var(--accent)}
 .mon-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .mon-btn{border:1px solid var(--line-2);background:var(--panel-2);color:var(--txt);font-size:12px;
   padding:6px 12px;border-radius:6px;cursor:pointer;white-space:nowrap}
@@ -97,6 +102,56 @@
 .mon-toast{position:fixed;right:18px;bottom:18px;background:var(--panel-2);border:1px solid var(--line-2);
   border-radius:8px;padding:9px 14px;font-size:13px;color:var(--txt);z-index:99;max-width:420px}
 .mon-toast.err{border-color:var(--danger);color:#f3b6b8}
+
+/* ============ 统计页（对齐 ERM stats）：KPI 单位 + 柱状图 + 热力图 + 通道对比横条 ============ */
+:root{
+  --heat-0:#1b2128; --heat-1:#1e3a2b; --heat-2:#26503a;
+  --heat-3:#2f6a49; --heat-4:#3d8a5a; --heat-5:#25b56a;
+}
+
+.mon-kpi b em{font-style:normal;font-size:11px;color:var(--txt-3);font-weight:500}
+
+/* 通道对比横条 */
+.mon-chanbar{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:13px}
+.mon-chanbar .nm{flex:0 0 104px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mon-chanbar .track{flex:1 1 auto;height:12px;background:var(--panel-3);border-radius:999px;overflow:hidden;min-width:56px}
+.mon-chanbar .track i{display:block;height:100%;background:var(--ok);border-radius:999px;transition:width .5s cubic-bezier(.2,.8,.3,1)}
+.mon-chanbar .track i.warn{background:#c58a2b}
+.mon-chanbar .track i.bad{background:#b4553f}
+.mon-chanbar .val{flex:0 0 auto;font-size:12px;color:var(--txt-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* 柱状图 */
+.mon-chart{overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}
+.mon-chart-cols{display:flex;align-items:flex-end;gap:3px;height:92px;min-width:100%}
+.mon-chart-col{flex:1 1 0;min-width:8px;height:100%;display:flex;align-items:flex-end;justify-content:center}
+.mon-chart-col .bar{width:78%;max-width:44px;height:100%;background:var(--panel-3);border-radius:4px 4px 2px 2px;display:flex;align-items:flex-end;overflow:hidden}
+.mon-chart-col .bar i{display:block;width:100%;background:var(--ok);border-radius:2px;transform-origin:bottom}
+.mon-chart-col .bar.empty{background:var(--panel-2)}
+.mon-chart-x{display:flex;gap:3px;margin-top:5px;min-width:100%}
+.mon-chart-x span{flex:1 1 0;min-width:8px;text-align:center;font-size:10px;color:var(--txt-3);white-space:nowrap;overflow:hidden}
+.mon-chart-x span.blank{color:transparent}
+
+/* 分块（按通道）：柱状图与热力图共用网格语言 */
+.mon-chartgrps,.mon-heatgrps{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px 16px;margin-top:2px}
+.mon-chartgrp,.mon-heatgrp{min-width:0}
+.mon-chartgrps.stack,.mon-heatgrps.stack{grid-template-columns:1fr}
+.mon-grp-hd{display:flex;align-items:baseline;gap:7px;font-size:12.5px;font-weight:600;margin-bottom:5px;white-space:nowrap}
+.mon-grp-hd .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mon-grp-hd .v{flex:0 0 auto;font-size:11.5px;font-weight:500;color:var(--txt-3);font-variant-numeric:tabular-nums}
+
+/* 图例 */
+.mon-legend{display:flex;gap:14px;font-size:12px;color:var(--txt-2);margin-bottom:8px;flex-wrap:wrap}
+.mon-legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+
+/* 热力图 */
+.mon-heatwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.mon-heat-table{border-collapse:separate;border-spacing:2px;font-size:12.5px;width:100%}
+.mon-heat-table th{font-size:12px;color:var(--txt-3);font-weight:600;padding:0 2px;text-align:center;white-space:nowrap;border:0;background:none}
+.mon-heat-table th.rowh{text-align:right;padding-right:6px;width:1%}
+.mon-heat-table td{height:var(--heat-h,20px);padding:0;border:0;border-radius:3px;background:var(--panel-3)}
+.mon-heatgrps .mon-heat-table{table-layout:fixed;border-spacing:1px}
+.mon-heatgrps .mon-heat-table th{padding:0;font-size:10.5px;overflow:hidden}
+.mon-heatgrps .mon-heat-table th.rowh{width:34px;padding-right:3px;font-size:10.5px}
 
 /* ---------- 嵌进「配置」页的面板（告警通知 / 录像巡检 / 源端巡检 / 配置备份）----------
    箱体用配置页自己的 .cf-card / .cfg-head，内部表单继续用 mon-* 那套，这里只做收边。 */
