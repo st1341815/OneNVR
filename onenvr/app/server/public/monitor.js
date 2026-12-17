@@ -1040,6 +1040,7 @@
         weekdayToggles(c) +
         fieldNum('bkKeep', '本机保留份数', c.backup_keep, '超出的自动删最旧', 1, 365) +
         fieldToggle('bkIncCfg', '包含系统配置（通道/用户/计划/设置/nvr.conf）', c.backup_include_config !== false) +
+        fieldToggle('bkIncCred', '包含摄像机凭据密钥（跨机 / 重装恢复要用）', c.backup_include_cred !== false) +
         fieldArea('bkExtra', '额外文件（每行一个绝对路径）', (c.backup_extra_files || []).join('\n'),
           '单个不超过 2 MB，读不到会自动跳过') +
         '</div>';
@@ -1049,6 +1050,9 @@
       var onlyLocal = String(c.backup_target || 'local') === 'local';
       s3El.innerHTML =
         (onlyLocal ? '<p class="cf-note-line">当前落点是「本机目录」，以下参数在切换到对象存储后才生效。</p>' : '') +
+        '<p class="cf-note-line">对象存储里的备份含告警推送凭据（webhook / 加签密钥 / SMTP）' +
+        (c.backup_include_cred !== false ? ' 与摄像机凭据密钥' : '') +
+        '；这些是敏感信息，请先确认桶的访问权限。</p>' +
         '<div class="mon-form">' +
         fieldText('s3Endpoint', '服务地址', c.s3_endpoint, '如 https://s3.example.com') +
         fieldText('s3Region', '区域', c.s3_region || 'us-east-1') +
@@ -1072,6 +1076,7 @@
     b.backup_weekdays = wd;
     var keep = $('#bkKeep'); if (keep) b.backup_keep = parseInt(keep.value, 10) || 0;
     var incCfg = $('#bkIncCfg'); if (incCfg) b.backup_include_config = !!incCfg.checked;
+    var incCred = $('#bkIncCred'); if (incCred) b.backup_include_cred = !!incCred.checked;
     var extra = $('#bkExtra'); if (extra) b.backup_extra_files = extra.value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
 
     var ep = $('#s3Endpoint'); if (ep) b.s3_endpoint = ep.value.trim();
@@ -1189,8 +1194,11 @@
       b.addEventListener('click', function () {
         if (!confirm('用 ' + b.dataset.jrestore + ' 恢复配置？\n当前配置会整体覆盖（备份设置除外），写入后立即生效。')) return;
         api('POST', '/api/monitor/backup/restore', { name: b.dataset.jrestore }).then(function (r) {
-          if (r.ok) toast('已恢复（建议重启应用）');
-          else toast(r.error, true);
+          if (!r.ok) { toast(r.error, true); return; }
+          var m = '已恢复（建议重启应用）';
+          if (r.cred_key_restored) m += '；摄像机凭据密钥已随备份写回';
+          if (r.warnings && r.warnings.length) m += '；' + r.warnings[0];
+          toast(m);
         }).catch(function (e) { toast(e.message, true); });
       });
     });

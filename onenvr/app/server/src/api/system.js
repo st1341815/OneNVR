@@ -10,6 +10,8 @@ const pass = require('../util/pass');
 const mt = require('../media/mediamtx');
 const fnos = require('../sys/fnos');
 const settings = require('../sys/settings');
+const backupScope = require('../sys/backup-scope');
+const backupJson = require('../sys/backup-json');
 const secret = require('../util/secret');
 const scheduler = require('../scheduler');
 const { HttpError } = require('../util/http');
@@ -442,15 +444,9 @@ function routes(app, deps) {
 
   /* ---------------- 配置备份 / 恢复 ---------------- */
 
-  // 随配置一起迁移的表：通道 / 用户 / 录像计划 / 设置。
+  // 随配置一起迁移的表：通道 / 用户 / 录像计划 / 设置（见 sys/backup-scope.js）。
   // 不包含 recordings / events / audit —— 那是运行数据，不是「配置」。
-  const BACKUP_TABLES = {
-    channels: ['id', 'idx', 'name', 'protocol', 'main_url', 'sub_url', 'manufacturer',
-      'model', 'enabled', 'record_mode', 'retention_days', 'audio', 'osd_name', 'note', 'created_at', 'updated_at'],
-    users: ['id', 'username', 'password', 'role', 'enabled', 'channel_scope', 'created_at', 'last_login'],
-    schedules: ['channel_id', 'dow', 'hour', 'mode'],
-    settings: ['key', 'value'],
-  };
+  // 列不写死：按 PRAGMA table_info 动态取当前库的列，不然 db.js 再加列（v2/v4 就漏过 6 列）恢复时整列回默认值。
 
   // 导出：nvr.conf 原文 + 上述表的全部行。摄像机密码是密文，密钥不随包导出。
   app.get('/api/system/backup', (ctx) => {
@@ -459,12 +455,9 @@ function routes(app, deps) {
     const file = settings.fileOf(cfg);
     let nvrConf = '';
     try { nvrConf = fs.readFileSync(file, 'utf8'); } catch (_) {}
-    const tables = {};
-    for (const t of Object.keys(BACKUP_TABLES)) {
-      tables[t] = d.all('SELECT * FROM ' + t);
-    }
+    const tables = backupScope.selectAll(d);
     const uv = (d.get('PRAGMA user_version') || {}).user_version || 0;
-    return {
+    const out = {
       product: 'OneNVR',
       type: 'config-backup',
       appVersion: deps.version,
@@ -473,6 +466,15 @@ function routes(app, deps) {
       nvrConf,
       tables,
     };
+    // 摄像机凭据密钥（2.1.13 起随导出，受「包含摄像机凭据密钥」开关控制）：
+    // 通道 URL 与恢复码都是这把 key 加密的，不带它跨机 / 重装后整批密文解不开。
+    try {
+      if (backupJson.readCfg().backup_include_cred !== false) {
+        const k = String(fs.readFileSync(cfg.credKeyFile, 'utf8') || '').trim();
+        if (/^[0-9a-fA-F]{64}$/.test(k)) out.credKey = k;
+      }
+    } catch (_) {}
+    return out;
   });
 
   // 导入：先写回 nvr.conf（逐行校验避免写坏），再事务重建表；
@@ -507,20 +509,13 @@ function routes(app, deps) {
       fs.renameSync(tmp, file);
     }
 
-    // 2) SQLite 表按备份重建（先删后插，置于事务内）
+    // 1.5) 摄像机凭据密钥：与备份里不同才写回（旧值留 .bak-<时间>），并清掉 secret 的
+    //      进程内密钥缓存；否则恢复回来的通道密码 / 恢复码全都解不开
+    const credRes = backupJson.applyCredKey(cfg, b.credKey);
+
+    // 2) SQLite 表按备份重建（先删后插，置于事务内；列按当前库动态取，见 backup-scope.js）
     d.tx(() => {
-      for (const t of Object.keys(BACKUP_TABLES)) {
-        const cols = BACKUP_TABLES[t];
-        d.run('DELETE FROM ' + t);
-        const rows = Array.isArray(b.tables[t]) ? b.tables[t] : [];
-        const ph = cols.map(() => '?').join(',');
-        for (const row of rows) {
-          const vals = cols.map((c) => (row[c] === undefined ? null : row[c]));
-          d.run('INSERT INTO ' + t + ' (' + cols.join(',') + ') VALUES (' + ph + ')', ...vals);
-        }
-      }
-      // 早期测试备份里可能带着 dow=7 的「假日」行，恢复时一律丢掉
-      d.run('DELETE FROM schedules WHERE dow NOT BETWEEN 0 AND 6');
+      backupScope.restoreAll(d, b.tables);
     });
 
     // 3) 非端口类配置立即映射到运行时（端口 / 时区仍建议重启）
@@ -539,7 +534,8 @@ function routes(app, deps) {
       needRestart: true,
       message: '配置已恢复。请在飞牛「应用中心 → OneNVR」停止并重新启动，使端口 / 时区等改动完全生效。' +
         (Number(b.userVersion) !== Number(uv) ? '（备份版本与当前数据库版本不同，已尽量兼容恢复）' : '') +
-        '。若在新设备上恢复，摄像机密码密文无法解密，需重新填写。',
+        (credRes.restored ? '摄像机凭据密钥已随备份写回。' : '') +
+        (credRes.warn ? credRes.warn + '。' : ''),
     };
   });
 }

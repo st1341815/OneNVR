@@ -2,6 +2,36 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.13 — 配置备份：恢复不再丢 v2/v4 通道字段 + 凭据密钥随备份 + 保护备份水位
+
+核对「配置备份到底备了哪些配置」时查出 4 处并修掉：
+
+- **`channels` 恢复时丢掉 6 个迁移新增列（bug）**：`BACKUP_TABLES` 是手写的 16 列白名单
+  （`sys/backup-json.js` 与 `api/system.js` 各一份），db.js 迁移后加的
+  `motion` / `motion_sensitivity` / `onvif_xaddr` / `ptz_token`（v2）、`device_uid` / `ip_follow_at`（v4）
+  不在里面。导出是 `SELECT *`（数据其实在备份里），但恢复走 `DELETE` + 按白名单 `INSERT`，
+  白名单外的列取列默认值 → 一恢复：`motion=0`（移动侦测计划失效）、`device_uid=''`（IP 漂移自愈失效）、
+  `onvif_xaddr=''` / `ptz_token=''`（云台与校时要重配）。
+  → 新增 **`sys/backup-scope.js`** 作为「表范围 + 列」唯一定义：导出 `selectAll`（`SELECT *`），
+  恢复 `restoreAll`：按 `PRAGMA table_info` 动态取当前库的列，逐行取「备份行实际有的列 ∩ 当前表列」
+  再 INSERT（缺列走列默认值、多出的旧列忽略，旧备份不炸）。两处统一调用，db.js 以后再加列自动跟上。
+- **摄像机凭据密钥 `cred.key` 未纳入备份**：通道 `main_url/sub_url` 与恢复码（`recovery_enc`）都是
+  这把 32 字节 key（`dataDir/cred.key`，AES-256-GCM）加密的，跨机 / 重装后整批密文解不开（只能重填摄像机密码）。
+  → 单 JSON 备份 `config.json` 增 `credKey` 字段（新增开关 `backup_include_cred`，默认开，可在备份设置关；
+  关掉就不带、恢复时给提示）；恢复时 `applyCredKey`：合法 64 位 hex 且与当前不同才写回，
+  旧密钥先留 `cred.key.bak-<时间>`（0600），并调 `secret.resetKeyCache()` 清掉进程内密钥缓存
+  （不清会继续用旧 key 去解 → 全解不开）。`/api/system/backup` 导出同口径；恢复成功文案带「凭据密钥已随备份写回」。
+- **`backup.state` 不再被旧快照回退**：`PROTECTED_KEYS` 由 `['backup.cfg']` 扩为
+  `['backup.cfg', 'backup.state']`，并改成循环回写（当前实例没有该键时保留备份里的值）。
+  避免恢复后 `last_backup_day` 回旧日期、当天再重复触发一次定时备份。
+- **删死配置 `backup_include_state`**（DEFAULTS 里有但全仓库无人读取、UI 也没开关）。
+- UI（`monitor.js`）：备份设置加「包含摄像机凭据密钥（跨机 / 重装恢复要用）」开关；
+  对象存储区加提示（备份含告警推送凭据 webhook / 加签密钥 / SMTP 与凭据密钥，注意桶权限）；
+  恢复成功的 toast 显示凭据密钥是否随备份写回 + 警告。
+- 自检 27 → 28 项：`backup-json: 恢复保留 v2/v4 新列 + 保护 backup.* + 随包 cred.key`
+  （模拟「另一台机器」：新 cred.key、6 列清零、backup.cfg/backup.state 换掉 → 恢复后 6 列全在、
+  backup.cfg 与 backup.state 不被回退、cred.key 写回旧值；旧备份无 credKey 时给 warning 不炸）。
+
 ## 2.1.12 — 告警通知「免打扰开始 / 结束」改用标准时间选择框（HH:MM）
 
 - 配置 → 告警通知 → 推送总开关与限流：`免打扰开始` / `免打扰结束` 从普通文本框换成

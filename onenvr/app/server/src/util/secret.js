@@ -26,6 +26,14 @@ const RE_USERINFO = /^(rtsps?:\/\/)([^@/]*)(@)(.*)$/i;
 
 let cached = { file: null, key: null };
 
+/**
+ * 丢掉进程内密钥缓存。凭据密钥文件被换掉后（配置备份里带 credKey 恢复回来）必须调用，
+ * 否则 loadKey 仍命中缓存里的旧 key，恢复回来的密文一条都解不开。
+ */
+function resetKeyCache() {
+  cached = { file: null, key: null };
+}
+
 /** 读取（必要时生成）32 字节密钥；文件权限 0600 */
 function loadKey(file) {
   if (cached.file === file && cached.key) return cached.key;
@@ -166,7 +174,7 @@ function scrub(text) {
 }
 
 module.exports = {
-  loadKey, seal, unseal, encryptUrl, decryptUrl, maskUrl, hasMask,
+  loadKey, resetKeyCache, seal, unseal, encryptUrl, decryptUrl, maskUrl, hasMask,
   passwordOf, restoreMask, decryptRows, migrate, scrub,
   PREFIX, MASK,
 };

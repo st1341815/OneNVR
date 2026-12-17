@@ -20,7 +20,9 @@ const path = require('path');
 const db = require('../db');
 const log = require('../util/log');
 const S3 = require('../util/s3');
+const secret = require('../util/secret');
 const settings = require('./settings');
+const backupScope = require('./backup-scope');
 
 const PREFIX = 'onenvr-backup-';
 const SUFFIX = '.json';
@@ -33,14 +35,10 @@ const KIND = 'onenvr-backup';
 
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024;   // 手动导入上限 8 MB（正常几十 KB）
 
-// 与 system.js 的配置导出同款：四张表 + nvr.conf，不含 recordings / events / audit
-const BACKUP_TABLES = {
-  channels: ['id', 'idx', 'name', 'protocol', 'main_url', 'sub_url', 'manufacturer',
-    'model', 'enabled', 'record_mode', 'retention_days', 'audio', 'osd_name', 'note', 'created_at', 'updated_at'],
-  users: ['id', 'username', 'password', 'role', 'enabled', 'channel_scope', 'created_at', 'last_login'],
-  schedules: ['channel_id', 'dow', 'hour', 'mode'],
-  settings: ['key', 'value'],
-};
+// 备份范围（四张表 + nvr.conf）与列清单唯一定义在 sys/backup-scope.js：
+// 列按 PRAGMA table_info 动态取 —— 旧版手写白名单漏过 v2/v4 给 channels 加的 6 列，
+// 恢复时 motion / device_uid / onvif_xaddr / ptz_token 等整列回默认值。
+// 不含 recordings / events / audit：运行数据不是配置。
 
 const DEFAULTS = {
   backup_enabled: false,
@@ -49,7 +47,10 @@ const DEFAULTS = {
   backup_weekdays: [1, 2, 3, 4, 5, 6, 7],
   backup_keep: 20,
   backup_include_config: true,
-  backup_include_state: false,
+  // 摄像机凭据密钥（dataDir/cred.key）是否随备份走：通道 URL 在库里是密文，跨机 / 重装后
+  // 没有这把密钥就解不开（只能重填摄像机密码），恢复码也一样。上对象存储时等于把
+  // 密文 + 密钥一起放云端（同桶可解），关闭它则须手工迁移 cred.key。
+  backup_include_cred: true,
   backup_extra_files: [],
   backup_target: 'local',         // local / s3 / both
   s3_endpoint: '',
@@ -63,8 +64,10 @@ const DEFAULTS = {
   s3_keep: 20,
 };
 
-// 恢复时 settings 表里不覆盖的键（管理面，属于当前实例的部署选择）
-const PROTECTED_KEYS = ['backup.cfg'];
+// 恢复时 settings 表里不覆盖的键（管理面 / 状态，属于当前实例）
+//   backup.cfg   备份开关、落点、S3 参数 —— 别让旧快照把备份功能自己关掉 / 退回旧落点
+//   backup.state 上次备份水位 —— 回退成旧日期会让当天再触发一次定时备份
+const PROTECTED_KEYS = ['backup.cfg', 'backup.state'];
 
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
 
@@ -246,22 +249,57 @@ async function s3Prune(exclude) {
 
 function collectConfig(cfg, version) {
   const d = db.get();
+  const c = readCfg();
   let nvrConf = '';
   try { nvrConf = fs.readFileSync(settings.fileOf(cfg), 'utf8'); } catch (_) {}
-  const tables = {};
-  for (const t of Object.keys(BACKUP_TABLES)) {
-    try { tables[t] = d.all('SELECT * FROM ' + t); } catch (_) { tables[t] = []; }
-  }
   const uv = (d.get('PRAGMA user_version') || {}).user_version || 0;
-  return {
+  const out = {
     product: 'OneNVR',
     type: 'config-backup',
     appVersion: version || '',
     userVersion: uv,
     exportedAt: new Date().toISOString(),
     nvrConf,
-    tables,
+    tables: backupScope.selectAll(d),
   };
+  // 摄像机凭据密钥：库里 main_url/sub_url 与恢复码（recovery_enc）都是这把 key 加密的，
+  // 不带它跨机 / 重装后整批密文解不开。与密文同包等价于同权，故给个开关能关掉。
+  if (c.backup_include_cred !== false) {
+    try {
+      const k = String(fs.readFileSync(cfg.credKeyFile, 'utf8') || '').trim();
+      if (/^[0-9a-fA-F]{64}$/.test(k)) out.credKey = k;
+    } catch (_) {}
+  }
+  return out;
+}
+
+/**
+ * 把备份里的摄像机凭据密钥写回 cfg.credKeyFile（与当前不同才写，旧值留一份 .bak-<时间>）。
+ * 合法值 = 64 位 hex（util/secret.js 的格式）。写回成功后清掉 secret 的进程内密钥缓存
+ * —— 不清的话 loadKey 仍返回旧 key，恢复回来的密文一条都解不开。
+ * 返回 { restored, warn }；warn 是给界面 / 日志的提示文案（无问题为空串）。
+ */
+function applyCredKey(cfg, raw) {
+  const key = typeof raw === 'string' ? raw.trim() : '';
+  if (!key) {
+    return { restored: false, warn: '这份备份不含摄像机凭据密钥（2.1.13 起才带）：通道密码 / 恢复码仍是密文，跨机恢复后需重填摄像机密码' };
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) {
+    return { restored: false, warn: '备份里的摄像机凭据密钥格式不对，已跳过（未改当前密钥）' };
+  }
+  if (!cfg.credKeyFile) return { restored: false, warn: '' };
+  let cur = '';
+  try { cur = String(fs.readFileSync(cfg.credKeyFile, 'utf8') || '').trim(); } catch (_) {}
+  if (cur.toLowerCase() === key.toLowerCase()) return { restored: false, warn: '' };
+  try {
+    if (cur) fs.writeFileSync(cfg.credKeyFile + '.bak-' + stamp(Date.now()), cur, { mode: 0o600 });
+    fs.writeFileSync(cfg.credKeyFile, key, { mode: 0o600 });
+    try { fs.chmodSync(cfg.credKeyFile, 0o600); } catch (_) {}
+  } catch (e) {
+    return { restored: false, warn: '写回摄像机凭据密钥失败：' + e.message };
+  }
+  if (typeof secret.resetKeyCache === 'function') secret.resetKeyCache();
+  return { restored: true, warn: '' };
 }
 
 /* ---------------- 备份生成 ---------------- */
@@ -550,9 +588,13 @@ async function restore(cfg, name, version) {
     return { ok: false, error: '备份来自更高版本（' + (conf.appVersion || '') + '），无法恢复到当前版本' };
   }
 
-  // 保护管理面：备份设置（backup.cfg）不随旧快照回退
-  let protectedCfg = null;
-  try { protectedCfg = d.get('SELECT value FROM settings WHERE key=?', CFG_KEY); } catch (_) {}
+  // 保护管理面 / 状态：backup.cfg（备份设置）与 backup.state（上次水位）不随旧快照回退。
+  // 当前实例没有这个键（全新）时不写回，保留备份里的值。
+  const protectedVals = {};
+  for (const k of PROTECTED_KEYS) {
+    try { const r = d.get('SELECT value FROM settings WHERE key=?', k); if (r) protectedVals[k] = r.value; } catch (_) {}
+  }
+  const warns = [];
 
   // 1) nvr.conf 原样写回（先逐行校验，避免写坏）
   if (typeof conf.nvrConf === 'string') {
@@ -567,28 +609,30 @@ async function restore(cfg, name, version) {
     writeAtomic(file, conf.nvrConf);
   }
 
-  // 2) SQLite 表按备份重建（先删后插，置于事务内）
+  // 1.5) 摄像机凭据密钥：库里通道 URL 与恢复码都是这把 key 加密的，备份里有且与当前
+  //      不同就写回（旧的留一份 .bak-<时间>），否则恢复回来的密文全都解不开。
+  const credRes = applyCredKey(cfg, conf.credKey);
+  if (credRes.warn) warns.push(credRes.warn);
+  const credRestored = credRes.restored;
+
+  // 2) SQLite 表按备份重建（先删后插，置于事务内；列按当前库动态取，见 backup-scope.js）
   d.tx(() => {
-    for (const t of Object.keys(BACKUP_TABLES)) {
-      const cols = BACKUP_TABLES[t];
-      d.run('DELETE FROM ' + t);
-      const rows = Array.isArray(conf.tables[t]) ? conf.tables[t] : [];
-      const ph = cols.map(() => '?').join(',');
-      for (const row of rows) {
-        const vals = cols.map((col) => (row[col] === undefined ? null : row[col]));
-        d.run('INSERT INTO ' + t + ' (' + cols.join(',') + ') VALUES (' + ph + ')', ...vals);
+    backupScope.restoreAll(d, conf.tables);
+    // 恢复后写回受保护键，避免备份功能自己关掉 / 退回旧落点 / 水位回退重复备份
+    for (const k of PROTECTED_KEYS) {
+      if (protectedVals[k] !== undefined) {
+        d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', k, protectedVals[k]);
       }
     }
-    d.run('DELETE FROM schedules WHERE dow NOT BETWEEN 0 AND 6');
-    // 恢复后写回受保护的 backup.cfg，避免备份功能自己关掉 / 退回旧落点
-    if (protectedCfg) d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', CFG_KEY, protectedCfg.value);
   });
 
   try { settings.applyTo(cfg, settings.read(cfg).values); } catch (_) {}
-  log.info('配置已从备份恢复：' + name + '（pre-restore：' + (pre.file || '') + '）');
+  log.info('配置已从备份恢复：' + name + '（pre-restore：' + (pre.file || '') + '）' +
+    (credRestored ? '，摄像机凭据密钥已随备份写回' : ''));
   return {
-    ok: true, restored_from: name, restored_files: Object.keys(BACKUP_TABLES).concat(['nvr.conf']),
+    ok: true, restored_from: name, restored_files: backupScope.BACKUP_TABLES.concat(['nvr.conf']),
     skipped_keys: PROTECTED_KEYS.slice(), pre_backup: pre.file || '',
+    cred_key_restored: credRestored, warnings: warns,
     created_at: doc.created_at || '', needRestart: true,
   };
 }
@@ -659,7 +703,7 @@ function nextBackupStr(c) {
 
 module.exports = {
   CFG_KEY, STATE_KEY, DEFAULTS, KIND, NAME_RE, PROTECTED_KEYS,
-  readCfg, writeCfg, readState, writeState, toPublic,
+  readCfg, writeCfg, readState, writeState, toPublic, applyCredKey,
   dirOf, target, wantLocal, wantS3, s3Ready, s3Test,
   runBackup, listBackups, restore, remove, exportText, importFile, prune,
   backupDue, nextBackupStr,

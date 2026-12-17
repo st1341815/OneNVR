@@ -766,6 +766,87 @@ test('logs: 倒序（最新在最上）+ 方括号时间戳按记录块切分', 
   assert.ok(!r2.lines.join('\n').includes('at bar'));
 });
 
+/* ------------------------------------- 单 JSON 配置备份（2.1.13 修复） */
+
+test('backup-json: 恢复保留 v2/v4 新列 + 保护 backup.* + 随包 cred.key', async () => {
+  const backupJson = require('../onenvr/app/server/src/sys/backup-json');
+  const secret = require('../onenvr/app/server/src/util/secret');
+  const d = db.get();
+  const credFile = path.join(tmp, 'cred.key');
+  const KEY1 = 'a'.repeat(64), KEY2 = 'b'.repeat(64);
+  fs.writeFileSync(credFile, KEY1, { mode: 0o600 });
+  secret.resetKeyCache();
+
+  const cfg = { dataDir: tmp, credKeyFile: credFile, version: '2.1.13' };
+
+  // 通道 1 挂上 v2/v4 字段（旧白名单漏过的那 6 列）
+  d.run('UPDATE channels SET motion=1, motion_sensitivity=73, onvif_xaddr=?, ptz_token=?, device_uid=?, ip_follow_at=? WHERE idx=1',
+    'http://192.168.1.10/onvif/device_service', 'ptz-tok', '7deedff8', 123);
+  // 当前备份设置与水位（恢复时不许被旧快照回退）
+  d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'backup.cfg',
+    JSON.stringify({ backup_enabled: true, backup_target: 'local', backup_keep: 20 }));
+  d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'backup.state',
+    JSON.stringify({ last_backup_day: '2026-03-10' }));
+
+  const r = await backupJson.runBackup(cfg, 'manual', '2.1.13', NOW);
+  assert.strictEqual(r.ok, true, r.error);
+
+  // 备份 JSON 里带着 credKey 与完整 22 列通道行（导出本来就是 SELECT *）
+  const doc = JSON.parse(fs.readFileSync(path.join(backupJson.dirOf(cfg), r.file), 'utf8'));
+  assert.strictEqual(doc.files['config.json'].credKey, KEY1);
+  assert.strictEqual(doc.files['config.json'].tables.channels.find((c) => c.idx === 1).device_uid, '7deedff8');
+
+  // 模拟「另一台机器」：新 cred.key、通道新列全丢、备份设置/水位也变了
+  d.run('UPDATE channels SET motion=0, motion_sensitivity=50, onvif_xaddr=?, ptz_token=?, device_uid=?, ip_follow_at=0 WHERE idx=1', '', '', '');
+  fs.writeFileSync(credFile, KEY2, { mode: 0o600 });
+  secret.resetKeyCache();
+  d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'backup.cfg',
+    JSON.stringify({ backup_enabled: false, backup_target: 's3', backup_keep: 3 }));
+  d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'backup.state',
+    JSON.stringify({ last_backup_day: '2026-01-01' }));
+
+  const rr = await backupJson.restore(cfg, r.file, '2.1.13');
+  assert.strictEqual(rr.ok, true, rr.error);
+  assert.strictEqual(rr.cred_key_restored, true);
+
+  const ch = d.get('SELECT * FROM channels WHERE idx=1');
+  assert.strictEqual(ch.motion, 1, 'motion 不能回 0');
+  assert.strictEqual(ch.motion_sensitivity, 73);
+  assert.strictEqual(ch.onvif_xaddr, 'http://192.168.1.10/onvif/device_service');
+  assert.strictEqual(ch.ptz_token, 'ptz-tok');
+  assert.strictEqual(ch.device_uid, '7deedff8', 'device_uid 不能丢（IP 漂移自愈靠它）');
+  assert.strictEqual(ch.ip_follow_at, 123);
+
+  const curCfg = JSON.parse(d.get('SELECT value FROM settings WHERE key=?', 'backup.cfg').value);
+  assert.strictEqual(curCfg.backup_target, 's3', 'backup.cfg 不被旧快照回退');
+  assert.strictEqual(curCfg.backup_enabled, false);
+  const curState = JSON.parse(d.get('SELECT value FROM settings WHERE key=?', 'backup.state').value);
+  assert.strictEqual(curState.last_backup_day, '2026-01-01', 'backup.state 不被旧快照回退');
+  assert.strictEqual(fs.readFileSync(credFile, 'utf8').trim(), KEY1, 'cred.key 随备份写回');
+
+  // 旧版备份（没有 credKey）：恢复照常进行，但不动当前 key（不改写 cred.key）
+  const oldDoc = JSON.parse(fs.readFileSync(path.join(backupJson.dirOf(cfg), r.file), 'utf8'));
+  delete oldDoc.files['config.json'].credKey;
+  const oldName = 'onenvr-backup-20260310-119999.json';
+  fs.writeFileSync(path.join(backupJson.dirOf(cfg), oldName), JSON.stringify(oldDoc), { mode: 0o600 });
+  const r2 = await backupJson.restore(cfg, oldName, '2.1.13');
+  assert.strictEqual(r2.ok, true, r2.error);
+  assert.strictEqual(r2.cred_key_restored, false);
+  assert.strictEqual(fs.readFileSync(credFile, 'utf8').trim(), KEY1, '无 credKey 的旧备份不覆盖当前 key');
+  const ch2 = d.get('SELECT device_uid, motion FROM channels WHERE idx=1');
+  assert.strictEqual(ch2.device_uid, '7deedff8', '旧备份里数据本来就在（SELECT *）→ 仍能恢复新列');
+  assert.strictEqual(ch2.motion, 1);
+
+  // 关掉「包含凭据密钥」开关后备份不再带 credKey
+  d.run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'backup.cfg',
+    JSON.stringify({ backup_enabled: true, backup_target: 'local', backup_include_cred: false }));
+  const r3 = await backupJson.runBackup(cfg, 'manual', '2.1.13', NOW + 60000);
+  assert.strictEqual(r3.ok, true, r3.error);
+  const doc3 = JSON.parse(fs.readFileSync(path.join(backupJson.dirOf(cfg), r3.file), 'utf8'));
+  assert.strictEqual(doc3.files['config.json'].credKey, undefined);
+  assert.strictEqual(backupJson.DEFAULTS.backup_include_state, undefined, '死配置 backup_include_state 已删');
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {
