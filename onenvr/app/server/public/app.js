@@ -5056,6 +5056,7 @@
 
   function loadSystemPage() {
     $('#sysHost').textContent = '读取中…';
+    $('#sysVer').textContent = 'v—';
     return Promise.all([
       NVR.api('GET', '/api/system/info'),
       NVR.api('GET', '/api/system/host'),
@@ -5081,6 +5082,8 @@
       : (NVR.channels || []).filter(function (c) { return c.online; }).length;
     var cap = i.capabilities || {};
     $('#sysHost').textContent = (host.platform.onFnos ? '飞牛 NAS' : '本机') + ' · ' + i.hostname;
+    $('#sysVer').textContent = 'v' + i.version;
+    $('#sysVer').title = 'OneNVR 版本 v' + i.version;
     $('#sysInfo').innerHTML =
       infoCard('主机名', i.hostname) +
       infoCard('操作系统', host.platform.osName + ' · ' + i.platform) +

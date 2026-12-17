@@ -183,7 +183,7 @@
 
     var brand = document.querySelector('.brand-txt i');
     if (brand && NVR.info) {
-      brand.textContent = 'OneNVR · ' + NVR.info.hostname + ' · ' + location.host;
+      brand.textContent = 'OneNVR v' + NVR.info.version + ' · ' + NVR.info.hostname + ' · ' + location.host;
     }
   }
 
