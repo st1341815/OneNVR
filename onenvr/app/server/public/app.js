@@ -2772,6 +2772,7 @@
       markPbTree();
     }
     fillEvChannels();
+    syncSchChannelOptions();
     renderLive();
     markTreePlaying();
     renderChannels();
@@ -4390,21 +4391,44 @@
     markScheduleDirty();
   }
 
-  function renderSchChannelOptions() {
+  /* 重建「通道」下拉。activeId 必须显式传入当前要选中的通道：
+     innerHTML 重建会让浏览器只认 option 上的 selected 属性，不传就等于
+     把下拉弹回 SCH.channelId（上一次载入的那一路）——这正是 2.1.1「通道切不动」的原因。 */
+  function renderSchChannelOptions(activeId) {
     var sel = $('#selSchChannel');
     if (!sel) return;
+    var want = parseInt(activeId, 10) || SCH.channelId || 0;
     sel.innerHTML = CHANNELS.length
       ? CHANNELS.map(function (c) {
-          return '<option value="' + c.id + '"' + (c.id === SCH.channelId ? ' selected' : '') + '>' +
+          return '<option value="' + c.id + '"' + (c.id === want ? ' selected' : '') + '>' +
             esc(pad2(c.no || c.id) + ' · ' + c.name) + '</option>';
         }).join('')
       : '<option value="">暂无通道</option>';
   }
 
-  function loadSchedulePage() {
-    renderSchChannelOptions();
+  /** 通道增删改后同步录像计划页的「通道」下拉：选中的通道还在就保留，被删了就回落到第一路 */
+  function syncSchChannelOptions() {
     var sel = $('#selSchChannel');
-    var id = parseInt(sel && sel.value, 10);
+    if (!sel) return;
+    var cur = SCH.channelId || parseInt(sel.value, 10) || 0;
+    var alive = false;
+    CHANNELS.forEach(function (c) { if (c.id === cur) alive = true; });
+    if (alive) { renderSchChannelOptions(cur); return; }
+    var first = CHANNELS.length ? CHANNELS[0].id : 0;
+    renderSchChannelOptions(first);
+    if (!SCH.channelId) return;   // 还没载入过任何一路，等用户进页面时自然会载入
+    if (SCH.dirty) return;        // 有未保存的修改时不悄悄丢掉，交给用户自己切
+    SCH.dirty = false;
+    loadSchedulePage(first);
+  }
+
+  /** 载入录像计划。wantId 省略 = 沿用下拉当前值（无选项时回落到上次载入的通道） */
+  function loadSchedulePage(wantId) {
+    var sel = $('#selSchChannel');
+    // 顺序不能反：先把「用户选的 / 显式指定的」读出来，再重建 option，重建后 sel.value 才是准的
+    var id = parseInt(wantId, 10) || parseInt(sel && sel.value, 10) || SCH.channelId || 0;
+    renderSchChannelOptions(id);
+    id = parseInt(sel && sel.value, 10);
     var st = $('#schState');
     if (!id) {
       SCH.channelId = 0; SCH.loaded = false; SCH.dirty = false;
@@ -4515,8 +4539,8 @@
     $$('#rsBody [data-rs-plan]').forEach(function (b) {
       b.addEventListener('click', function () {
         activateConfigPanel('schedule');
-        var sel = $('#selSchChannel');
-        if (sel) { sel.value = b.dataset.rsPlan; loadSchedulePage(); }
+        // 显式带上通道 id：下拉里刚写入的 value 会被 renderSchChannelOptions 的重建覆盖掉
+        loadSchedulePage(parseInt(b.dataset.rsPlan, 10) || 0);
       });
     });
     $$('#rsBody [data-rs-live]').forEach(function (b) {
@@ -5769,16 +5793,23 @@
       toast('已放弃未保存的修改');
     });
     $('#selSchChannel').addEventListener('change', function () {
-      var sel = this, prev = String(SCH.channelId);
+      var next = parseInt(this.value, 10) || 0;
+      if (!next || next === SCH.channelId) return;
       if (SCH.dirty) {
+        // 先退回原通道：确认框点「取消」时下拉与已载入的计划保持一致，
+        // 点「确定」时按 next 去载入（原来是先回退又用下拉值重载，等于永远回不到用户选的那一路）
+        this.value = String(SCH.channelId);
         confirmModal('切换录像计划通道',
           '当前通道的录像计划有未保存修改。切换后这些修改会被丢弃且不可撤销。确定切换到所选通道？',
-          function () { SCH.dirty = false; loadSchedulePage(); });
-        this.value = prev;   // 取消时回到原通道；确认时保留用户刚选的值
+          function () {
+            SCH.dirty = false;
+            $('#schDirty').textContent = '';
+            loadSchedulePage(next);
+          });
         return;
       }
       SCH.dirty = false;
-      loadSchedulePage();
+      loadSchedulePage(next);
     });
 
     $('#btnAddUser').addEventListener('click', openAddUserModal);
