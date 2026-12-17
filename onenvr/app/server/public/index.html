@@ -112,7 +112,8 @@
     <button class="tab" data-page="playback">回放</button>
     <button class="tab" data-page="config">配置</button>
     <button class="tab" data-page="events">事件</button>
-    <button class="tab" data-page="monitor">监控</button>
+    <button class="tab" data-page="overview">概况</button>
+    <button class="tab" data-page="logs">日志</button>
   </nav>
 
   <div class="top-right">
@@ -433,6 +434,14 @@
           <ul>
             <li data-panel="storage"><svg viewBox="0 0 24 24"><use href="#ci-disk"/></svg>存储管理</li>
             <li data-panel="alert"><svg viewBox="0 0 24 24"><use href="#ci-bell"/></svg>告警通知</li>
+          </ul>
+        </div>
+        <div class="cfg-grp adv-only">
+          <div class="cfg-grp-h">监控与备份</div>
+          <ul>
+            <li data-panel="monitor"><svg viewBox="0 0 24 24"><use href="#ci-cog"/></svg>录像巡检</li>
+            <li data-panel="upstream"><svg viewBox="0 0 24 24"><use href="#ci-net"/></svg>源端巡检</li>
+            <li data-panel="backup"><svg viewBox="0 0 24 24"><use href="#ci-dir"/></svg>配置备份</li>
           </ul>
         </div>
         <div class="cfg-grp adv-only">
@@ -909,90 +918,17 @@
         </div>
       </section>
 
-      <!-- 告警通知 -->
-      <section class="cfg-panel" id="panel-alert">
-        <div class="cfg-head">
-          <div class="cf-hd">
-            <h2>告警通知</h2>
-          </div>
-          <div class="cfg-actions">
-            <span class="host-badge" id="alertState">读取中…</span>
-            <button class="tb-btn" id="btnAlertRefresh">刷新</button>
-          </div>
-        </div>
+      <!-- 告警通知：多通道推送（钉钉/企微/飞书/SMTP/通用 Webhook），内容由 monitor.js 渲染 -->
+      <section class="cfg-panel" id="panel-alert"></section>
 
-        <div class="cf-card">
-          <div class="cf-card-h">
-            <h3><svg viewBox="0 0 24 24"><use href="#ci-bell"/></svg>推送到哪里</h3>
-            <span class="sp"></span>
-            <label class="chk" style="font-size:11.5px;color:var(--txt-2)"><input type="checkbox" id="alEnabled"> 启用推送</label>
-          </div>
-          <div class="cf-card-b">
-            <div class="form-grid">
-              <label>推送方式</label>
-              <div>
-                <select id="alType">
-                  <option value="auto">自动识别（推荐）</option>
-                  <option value="wecom">企业微信群机器人</option>
-                  <option value="dingtalk">钉钉群机器人</option>
-                  <option value="generic">通用 Webhook（JSON）</option>
-                </select>
-                <span class="tip q-tip">粘贴群机器人地址即可，系统会自动判断平台</span>
-                <span class="tip" id="alDetected" aria-live="polite"></span>
-              </div>
+      <!-- 录像巡检：断流阈值 / 巡检间隔 / 每日日报，内容由 monitor.js 渲染 -->
+      <section class="cfg-panel" id="panel-monitor"></section>
 
-              <label>Webhook 地址</label>
-              <div>
-                <input type="text" id="alWebhook" spellcheck="false" style="flex:1 1 380px;max-width:520px"
-                  placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
-                <span class="tip q-tip">群设置 → 群机器人 → 添加 → 复制 Webhook 地址</span>
-              </div>
+      <!-- 源端巡检：外部 EasyNVR 或 OneNVR 自身 /health，内容由 monitor.js 渲染 -->
+      <section class="cfg-panel" id="panel-upstream"></section>
 
-              <label class="adv-only">加签密钥</label>
-              <div class="adv-only">
-                <input type="text" id="alSecret" spellcheck="false" style="flex:1 1 380px;max-width:520px" placeholder="钉钉机器人开启「加签」时才需要填">
-                <span class="tip q-tip">企业微信不需要；钉钉若开启了加签必须填</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="cf-card">
-          <div class="cf-card-h">
-            <h3><svg viewBox="0 0 24 24"><use href="#ci-list"/></svg>哪些事件要推</h3>
-            <span class="sp"></span>
-            <span class="hint q-tip">至少选一个</span>
-          </div>
-          <div class="cf-card-b">
-            <div class="form-grid">
-              <label>事件类型</label>
-              <div class="al-kinds" id="alKinds">
-                <label class="chk"><input type="checkbox" data-kind="motion"> 移动侦测</label>
-                <label class="chk"><input type="checkbox" data-kind="offline"> 通道离线</label>
-                <label class="chk"><input type="checkbox" data-kind="stall"> 录像停滞</label>
-                <label class="chk"><input type="checkbox" data-kind="disk"> 磁盘告警</label>
-              </div>
-
-              <label class="adv-only">同一通道最小间隔</label>
-              <div class="adv-only"><input type="number" id="alGap" min="0" max="3600" style="width:96px"> 秒
-                <span class="tip q-tip">默认 60 秒，避免同一件事连推几十条</span></div>
-
-              <label class="adv-only">免打扰时段</label>
-              <div class="adv-only">
-                <input type="time" id="alQuietFrom"> 至 <input type="time" id="alQuietTo">
-                <span class="tip q-tip">留空表示全天推送；支持跨零点（如 22:00 至 08:00）</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-foot">
-          <span class="tip" id="alHint"></span>
-          <span class="tb-spacer"></span>
-          <button class="tb-btn" id="btnAlertTest">发送测试消息</button>
-          <button class="tb-btn primary" id="btnAlertSave">保存并应用</button>
-        </div>
-      </section>
+      <!-- 配置备份：本机 tar.gz 快照 + 完整配置 JSON 导出/导入，内容由 monitor.js 渲染 -->
+      <section class="cfg-panel" id="panel-backup"></section>
 
       <!-- 用户管理 -->
       <section class="cfg-panel" id="panel-users">
@@ -1066,20 +1002,20 @@
         </div>
 
         <div class="cfg-foot">
-          <button class="tb-btn" id="btnConfigBackup">导出配置</button>
-          <button class="tb-btn" id="btnConfigRestore">导入配置</button>
-          <button class="tb-btn" id="btnSysLogs">导出日志</button>
-          <button class="tb-btn" id="btnRestart">如何重启应用</button>
-          <input type="file" id="fileConfigRestore" accept=".json,application/json" style="display:none">
+          <span class="hint">配置的导出/导入在「配置备份」面板，日志导出在顶栏「日志」页</span>
           <span class="tb-spacer"></span>
+          <button class="tb-btn" id="btnRestart">如何重启应用</button>
         </div>
       </section>
 
     </div>
   </section>
 
-  <!-- ================= 监控（合并自 EasyNVR 录像监控：统计 / 断流清单 / 日报 / 源端巡检 / 备份 / 日志） ================= -->
-  <section class="page" id="page-monitor"></section>
+  <!-- ================= 概况（原「监控 → 概览」：录像统计 / 断流清单 / 覆盖率） ================= -->
+  <section class="page" id="page-overview"></section>
+
+  <!-- ================= 日志（原「监控 → 日志」：运行日志倒序 + 导出） ================= -->
+  <section class="page" id="page-logs"></section>
 
 </main>
 

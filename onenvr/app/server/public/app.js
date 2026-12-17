@@ -307,6 +307,9 @@
       fillEvChannels();
       loadEvents();
     }
+    // 概况 / 日志两个页签的内容由 monitor.js 渲染（2.1 起取代原「监控」页）
+    if (name === 'overview' && window.MON) window.MON.enterOverview();
+    if (name === 'logs' && window.MON) window.MON.enterLogs();
   }
 
   /* ==================== 通道树 ==================== */
@@ -5082,20 +5085,6 @@
       kv('已授权共享目录', esc((p.sharePaths || []).join('、') || '未声明'));
   }
 
-  function exportSysLogs() {
-    NVR.api('GET', '/api/system/logs?lines=2000').then(function (r) {
-      var lines = r.lines || [];
-      var blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'nvr-' + new Date().toISOString().slice(0, 10) + '.log';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      toast('已导出 ' + lines.length + ' 行日志');
-    }).catch(function (e) { toast('导出失败：' + e.message); });
-  }
-
   function exportConfig() {
     NVR.api('GET', '/api/system/backup').then(function (b) {
       var blob = new Blob([JSON.stringify(b, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -5477,94 +5466,6 @@
     else if (er.right > sr.right - 4) sc.scrollLeft += (er.right - sr.right + 4);
   }
 
-  /* ==================== 配置：告警通知 ==================== */
-  var AL_TYPE_LABEL = { wecom: '企业微信群机器人', dingtalk: '钉钉群机器人', generic: '通用 Webhook' };
-
-  function paintAlertDetected(c) {
-    var el = $('#alDetected');
-    if (!el) return;
-    // 这里只放动态识别结果；未填地址就是空值，静态指导语由独立的 q-tip 常驻，互不覆盖。
-    var text = '';
-    if (c && c.webhook) {
-      var t = c.detected || 'generic';
-      text = '识别为：' + (AL_TYPE_LABEL[t] || AL_TYPE_LABEL.generic);
-    }
-    el.textContent = text; // 一次写入（含置空），不留上一次的识别残留
-  }
-
-  function loadAlertPage() {
-    var st = $('#alertState');
-    if (st) st.textContent = '读取中…';
-    NVR.api('GET', '/api/alert/settings').then(function (r) {
-      var c = r.config || {};
-      $('#alEnabled').checked = !!c.enabled;
-      $('#alType').value = c.type || 'auto';
-      $('#alWebhook').value = c.webhook || '';
-      $('#alSecret').value = '';
-      $('#alSecret').placeholder = c.signSecretSet ? '已设置（留空表示不修改）' : '钉钉机器人开启「加签」时才需要填';
-      $('#alGap').value = c.minIntervalSec === undefined ? 60 : c.minIntervalSec;
-      $('#alQuietFrom').value = c.quietFrom || '';
-      $('#alQuietTo').value = c.quietTo || '';
-      $$('#alKinds input[data-kind]').forEach(function (b) {
-        b.checked = !!(c.events && c.events[b.dataset.kind]);
-      });
-      paintAlertDetected(c);
-      if (st) st.textContent = c.enabled ? '已开启' : '未开启';
-      $('#alHint').textContent = '';
-    }).catch(function (e) {
-      if (st) st.textContent = '读取失败';
-      toast('读取告警设置失败：' + (e.message || '未知错误'));
-    });
-  }
-
-  function saveAlert() {
-    var kinds = {};
-    $$('#alKinds input[data-kind]').forEach(function (b) { kinds[b.dataset.kind] = b.checked; });
-    var body = {
-      enabled: $('#alEnabled').checked,
-      type: $('#alType').value,
-      webhook: $('#alWebhook').value.trim(),
-      events: kinds,
-      minIntervalSec: parseInt($('#alGap').value, 10) || 0,
-      quietFrom: $('#alQuietFrom').value || '',
-      quietTo: $('#alQuietTo').value || '',
-    };
-    var sec = $('#alSecret').value.trim();
-    if (sec) body.signSecret = sec;
-
-    var hint = $('#alHint');
-    var btn = $('#btnAlertSave');
-    btn.disabled = true;
-    NVR.api('PUT', '/api/alert/settings', body).then(function (r) {
-      paintAlertDetected(r.config || {});
-      $('#alertState').textContent = (r.config && r.config.enabled) ? '已开启' : '未开启';
-      hint.textContent = '已保存并即时生效';
-      toast('告警设置已保存');
-    }).catch(function (e) {
-      var msg = e.message || '保存失败';
-      hint.textContent = msg;
-      toast(msg);
-    }).then(function () {
-      btn.disabled = false;
-    });
-  }
-
-  function testAlert() {
-    var hint = $('#alHint');
-    var btn = $('#btnAlertTest');
-    btn.disabled = true;
-    hint.textContent = '正在发送…';
-    NVR.api('POST', '/api/alert/test', {}).then(function (r) {
-      hint.textContent = '测试消息已发送到' + (AL_TYPE_LABEL[r.target] || '目标地址') + '，请查看群消息';
-      toast('测试消息已发送');
-    }).catch(function (e) {
-      hint.textContent = e.message || '发送失败';
-      toast('测试失败：' + (e.message || '未知错误'));
-    }).then(function () {
-      btn.disabled = false;
-    });
-  }
-
   /* ==================== 设置：简易 / 专业 模式 ====================
    * 普通用户日常只动「通道 / 录像计划 / 录像状态 / 存储 / 告警」，
    * 其余（网络 / 转码 / 用户 / 系统）与面板内高级字段收进专业模式。
@@ -5793,11 +5694,12 @@
         if (li.dataset.panel === 'storage') loadStoragePage();
         if (li.dataset.panel === 'network') loadNetworkPage();
         if (li.dataset.panel === 'transcode') loadTranscodePage();
-        if (li.dataset.panel === 'alert') loadAlertPage();
         if (li.dataset.panel === 'system') loadSystemPage();
         if (li.dataset.panel === 'schedule') loadSchedulePage();
         if (li.dataset.panel === 'recordstatus') loadRecordStatusPage();
         if (li.dataset.panel === 'users') loadUsersPage();
+        // 告警通知 / 录像巡检 / 源端巡检 / 配置备份：面板内容由 monitor.js 渲染（未知面板名会被忽略）
+        if (window.MON) window.MON.enterPanel(li.dataset.panel);
       });
     });
 
@@ -5811,18 +5713,7 @@
 
     $('#btnStorageRefresh').addEventListener('click', loadStoragePage);
     $('#btnNetworkRefresh').addEventListener('click', loadNetworkPage);
-    $('#btnAlertRefresh').addEventListener('click', loadAlertPage);
-    $('#btnAlertSave').addEventListener('click', saveAlert);
-    $('#btnAlertTest').addEventListener('click', testAlert);
     $('#btnSysRefresh').addEventListener('click', loadSystemPage);
-    $('#btnSysLogs').addEventListener('click', exportSysLogs);
-    $('#btnConfigBackup').addEventListener('click', exportConfig);
-    $('#btnConfigRestore').addEventListener('click', function () { $('#fileConfigRestore').click(); });
-    $('#fileConfigRestore').addEventListener('change', function (e) {
-      var f = e.target.files && e.target.files[0];
-      if (f) restoreConfig(f);
-      e.target.value = '';
-    });
     $('#btnStorageSave').addEventListener('click', saveStorage);
     $('#btnNetworkSave').addEventListener('click', saveNetwork);
 
@@ -6234,16 +6125,24 @@
     applyCalFold();
     paintCalFoldCur();
 
-    // 支持 #live / #playback / #events / #config[:panel] 直接进入对应页，便于演示与截图
+    // 支持 #live / #playback / #events / #config[:panel] / #overview / #logs 直接进入对应页。
+    // 2.1 起「监控」页签拆掉了：旧链接 #monitor[:子页] 在这里一次性重定向，老书签不失效。
     var h = (location.hash || '').replace('#', '');
     var parts = h.split(':');
-    if (parts[0] === 'live' || parts[0] === 'playback' || parts[0] === 'events' || parts[0] === 'config') {
+    var LEGACY_HASH = {
+      'monitor': ['overview', ''],              // #monitor → 概况
+      'monitor:overview': ['overview', ''],
+      'monitor:logs': ['logs', ''],
+      'monitor:config': ['config', 'monitor'],  // 巡检/日报配置 → 配置 · 录像巡检
+      'monitor:backup': ['config', 'backup'],   // 配置备份 → 配置 · 配置备份
+    };
+    var legacy = LEGACY_HASH[parts[0] + (parts[1] ? ':' + parts[1] : '')];
+    if (legacy) parts = [legacy[0], legacy[1]];
+    if (parts[0] === 'live' || parts[0] === 'playback' || parts[0] === 'events' ||
+        parts[0] === 'config' || parts[0] === 'overview' || parts[0] === 'logs') {
       switchPage(parts[0]);
     }
-    if (parts[0] === 'config' && parts[1]) {
-      var li = $('#cfgTree li[data-panel="' + parts[1] + '"]');
-      if (li) li.click();
-    }
+    if (parts[0] === 'config' && parts[1]) activateConfigPanel(parts[1]);
 
     tickClock();
     setInterval(tickClock, 1000);
@@ -6485,6 +6384,9 @@
       state.pbCh = state.pbChs[0] || 0;
     },
     getUser: function () { return NVR.user; },
+    // 配置备份面板由 monitor.js 渲染，导出/导入这两个动作仍复用配置页这套实现
+    exportConfig: exportConfig,
+    restoreConfig: restoreConfig,
     onCodec: function () { if (state.page === 'live') renderLive(); },
     refreshChannels: refreshChannelViews,
     syncStatus: syncLiveStatus,

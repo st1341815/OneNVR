@@ -61,7 +61,15 @@ fi
 
 echo "[build] fnpack build"
 rm -f "$PKG"/*.fpk *.fpk 2>/dev/null || true
-"$FN" build -d "$PKG" --nosign
+# 签名优先：飞牛应用中心对未签名包要「二次确认」，trim-cli / appcenter-cli 走不通（实测 code 10900）。
+# 证书用 fnpack cert import 装过就用（Subject O 必须是 fnOS，CA:FALSE，EKU=codeSigning）；
+# 没装过才退回 --nosign 出「仅本地调试」包。
+if [ "${NVR_NOSIGN:-0}" = "1" ] || ! "$FN" cert status 2>/dev/null | grep -q "Cert:.*certificates/developer.crt"; then
+    echo "   (未配置签名证书，退回 --nosign：该包装不到飞牛应用中心)"
+    "$FN" build -d "$PKG" --nosign
+else
+    "$FN" build -d "$PKG"
+fi
 
 FK=$(ls -t ./onenvr.fpk "$PKG"/*.fpk 2>/dev/null | head -1)
 [ -n "$FK" ] || { echo "构建失败：没有产出 .fpk" >&2; exit 1; }

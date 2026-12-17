@@ -1,14 +1,19 @@
 /* ============================================================
-   monitor.js —— OneNVR「监控」页（录像统计 / 断流清单 / 日报 /
-   源端巡检 / 推送通道 / 配置备份 / 日志倒序）
-   合并自 EasyNVR 录像监控（erm）的四个页签，独立成文件，
-   不改 292KB 的 app.js；只借用它的 #tabs 切换与 .page.active。
+   monitor.js —— OneNVR 监控能力（2.1 起不再有独立「监控」页签）
+
+   · 顶栏「概况」→ #page-overview（在线时长 / 断流清单 / 覆盖率）
+   · 顶栏「日志」→ #page-logs（运行日志倒序 + 导出）
+   · 「配置」页四个面板（侧栏「监控与备份」组 + 「告警通知」）：
+       录像巡检 #panel-monitor · 源端巡检 #panel-upstream
+       告警通知 #panel-alert  · 配置备份 #panel-backup
+
+   路由全在 app.js：switchPage() 调 enterOverview()/enterLogs()，
+   配置页侧栏点击调 enterPanel(name)。这里不监听 #tabs，也不认 hash。
    ============================================================ */
 (function () {
   'use strict';
 
   var S = {
-    sub: 'overview',          // overview / config / backup / logs
     range: 'today',
     outFilter: 'all',         // all / le10 / b10_30 / b30_60 / gt60
     ov: null,
@@ -18,9 +23,7 @@
     backups: null,
     logs: null,
     logsLines: 200,
-    upResult: null,
     timer: null,
-    busy: false,
   };
 
   var RANGE_LABEL = { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天' };
@@ -54,6 +57,12 @@
     return Math.round(ms / 1000) + ' 秒';
   }
   function pct(x) { return (Number(x || 0) * 100).toFixed(x >= 0.995 || x === 0 ? 0 : 1) + '%'; }
+  function role() {
+    var u = (window.NVR && window.NVR.user) || {};
+    return u.role || '';
+  }
+  function isAdmin() { return role() === 'admin'; }
+  function isStaff() { var r = role(); return r === 'admin' || r === 'operator'; }
   function toast(msg, err) {
     var el = $('#monToast');
     if (!el) {
@@ -86,65 +95,83 @@
       });
     });
   }
+  /** 表单字段（沿用监控页原有写法，配置面板里同样适用） */
+  function fieldToggle(id, label, val) {
+    return '<div class="mon-field inline"><input type="checkbox" id="' + id + '"' + (val ? ' checked' : '') + '>' +
+      '<label for="' + id + '">' + esc(label) + '</label></div>';
+  }
+  function fieldNum(id, label, val, hint, min, max) {
+    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<input type="number" id="' + id + '" value="' + esc(val == null ? '' : val) + '"' +
+      (min != null ? ' min="' + min + '"' : '') + (max != null ? ' max="' + max + '"' : '') + '>' +
+      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
+  }
+  function fieldText(id, label, val, hint) {
+    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<input type="text" id="' + id + '" value="' + esc(val || '') + '" spellcheck="false" autocomplete="off">' +
+      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
+  }
+  function fieldTime(id, label, val) {
+    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
+      '<input type="text" id="' + id + '" value="' + esc(val || '08:00') + '" placeholder="08:00" spellcheck="false"></div>';
+  }
 
-  /* ---------------- 骨架 ---------------- */
-  function skeleton() {
-    return '' +
+  /* ---------------- 配置面板的公共骨架 ---------------- */
+  function cfgHead(title, actions) {
+    return '<div class="cfg-head"><div class="cf-hd"><h2>' + esc(title) + '</h2></div>' +
+      '<div class="cfg-actions">' + (actions || '') + '</div></div>';
+  }
+  function card(title, bodyHtml, extra) {
+    return '<div class="cf-card"><div class="cf-card-h"><h3>' + title + '</h3>' +
+      '<span class="sp"></span>' + (extra || '') + '</div>' +
+      '<div class="cf-card-b pad">' + bodyHtml + '</div></div>';
+  }
+  /** 无权限 / 读取失败时的整面板提示 */
+  function notice(title, msg) {
+    return cfgHead(title) + '<div class="cf-card"><div class="cf-card-b pad">' +
+      '<p class="cf-note-line">' + esc(msg) + '</p></div></div>';
+  }
+  function loading(title) {
+    return cfgHead(title) + '<div class="cf-card"><div class="cf-card-b pad">' +
+      '<div class="mon-empty">读取中…</div></div></div>';
+  }
+
+  /* ============================================================
+     一、概况页（#page-overview）—— 原「监控 → 概览」
+     ============================================================ */
+  function paintOverviewPage() {
+    var host = $('#page-overview');
+    if (!host) return;
+    host.innerHTML = '' +
       '<div class="mon-wrap">' +
       '  <div class="mon-head">' +
-      '    <h2>录像监控</h2><span class="mon-sub">断流巡检 · 录像统计 · 每日日报 · 源端巡检</span>' +
+      '    <h2>录像概况</h2><span class="mon-sub">在线时长 · 断流清单 · 录像覆盖</span>' +
       '    <span class="mon-spacer"></span>' +
       '    <button class="mon-btn" id="monRefresh" type="button">刷新</button>' +
       '  </div>' +
-      '  <div class="mon-tabs" id="monSub">' +
-      ['overview:概览', 'config:配置', 'backup:备份', 'logs:日志'].map(function (x) {
-        var a = x.split(':');
-        return '<button class="mon-tab' + (S.sub === a[0] ? ' active' : '') + '" data-sub="' + a[0] + '" type="button">' + a[1] + '</button>';
-      }).join('') +
-      '  </div>' +
-      '  <div id="monBody"></div>' +
-      '</div>';
-  }
-
-  function paint() {
-    var host = $('#page-monitor');
-    if (!host) return;
-    host.innerHTML = skeleton();
-    $('#monRefresh').addEventListener('click', function () { refresh(true); });
-    $$('#monSub .mon-tab').forEach(function (b) {
-      b.addEventListener('click', function () { S.sub = b.dataset.sub; paint(); });
-    });
-    var body = $('#monBody');
-    if (S.sub === 'overview') renderOverview(body);
-    else if (S.sub === 'config') renderConfig(body);
-    else if (S.sub === 'backup') renderBackup(body);
-    else renderLogs(body);
-  }
-
-  /* ---------------- 概览 ---------------- */
-  function renderOverview(body) {
-    body.innerHTML =
-      '<div class="mon-card">' +
-      '  <div class="mon-head" style="margin-bottom:10px">' +
-      '    <div class="mon-seg" id="monRange">' +
+      '  <div class="mon-card">' +
+      '    <div class="mon-head" style="margin-bottom:10px">' +
+      '      <div class="mon-seg" id="monRange">' +
       ['today', 'yesterday', '7d', '30d'].map(function (r) {
         return '<button type="button" class="' + (S.range === r ? 'active' : '') + '" data-range="' + r + '">' + RANGE_LABEL[r] + '</button>';
       }).join('') +
-      '    </div><span class="mon-spacer"></span>' +
-      '    <span class="mon-sub" id="monOvMeta"></span>' +
+      '      </div><span class="mon-spacer"></span>' +
+      '      <span class="mon-sub" id="monOvMeta"></span>' +
+      '    </div>' +
+      '    <div id="monOv"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
-      '  <div id="monOv"><div class="mon-empty">读取中…</div></div>' +
-      '</div>' +
-      '<div class="mon-card" style="margin-top:12px">' +
-      '  <h3>断流清单 <span class="mon-sub">最近 48 小时 · 点档位筛选</span></h3>' +
-      '  <div class="mon-seg" id="monOutFilter" style="margin-bottom:8px">' +
+      '  <div class="mon-card">' +
+      '    <h3>断流清单 <span class="mon-sub">最近 48 小时 · 点档位筛选</span></h3>' +
+      '    <div class="mon-seg" id="monOutFilter" style="margin-bottom:8px">' +
       ['all', 'le10', 'b10_30', 'b30_60', 'gt60'].map(function (b) {
         return '<button type="button" class="' + (S.outFilter === b ? 'active' : '') + '" data-bucket="' + b + '">' + BUCKET_LABEL[b] + '</button>';
       }).join('') +
+      '    </div>' +
+      '    <div id="monOut"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
-      '  <div id="monOut"><div class="mon-empty">读取中…</div></div>' +
       '</div>';
 
+    $('#monRefresh').addEventListener('click', function () { loadOverview(); loadOutages(); });
     $$('#monRange button').forEach(function (b) {
       b.addEventListener('click', function () {
         S.range = b.dataset.range;
@@ -167,7 +194,10 @@
     api('GET', '/api/monitor/overview?range=' + encodeURIComponent(S.range)).then(function (r) {
       S.ov = r;
       paintOverview();
-    }).catch(function (e) { $('#monOv').innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>'; });
+    }).catch(function (e) {
+      var el = $('#monOv');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
+    });
   }
 
   function paintOverview() {
@@ -234,7 +264,8 @@
       });
       html += '</div>';
     }
-    $('#monOv').innerHTML = html;
+    var host = $('#monOv');
+    if (host) host.innerHTML = html;
   }
 
   function kpi(label, val) {
@@ -245,7 +276,10 @@
     api('GET', '/api/monitor/outages').then(function (r) {
       S.out = r;
       paintOutages();
-    }).catch(function (e) { $('#monOut').innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>'; });
+    }).catch(function (e) {
+      var el = $('#monOut');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
+    });
   }
 
   function paintOutages() {
@@ -293,95 +327,261 @@
     }
   }
 
-  /* ---------------- 配置 ---------------- */
-  function renderConfig(body) {
-    body.innerHTML = '<div class="mon-card"><h3>录像监控</h3><div class="mon-empty">读取中…</div></div>';
-    api('GET', '/api/monitor/config').then(function (r) {
-      S.cfg = r;
-      return api('GET', '/api/monitor/notify');
-    }).then(function (n) {
-      S.notify = n;
-      paintConfig();
-    }).catch(function (e) {
-      body.innerHTML = '<div class="mon-card"><div class="mon-empty">读取失败：' + esc(e.message) + '</div></div>';
+  /* ============================================================
+     二、日志页（#page-logs）—— 原「监控 → 日志」+ 原系统信息页的「导出日志」
+     ============================================================ */
+  function paintLogsPage() {
+    var host = $('#page-logs');
+    if (!host) return;
+    if (!isAdmin()) {
+      host.innerHTML = '<div class="mon-wrap"><div class="mon-card"><h3>运行日志</h3>' +
+        '<div class="mon-empty">仅管理员可以查看运行日志</div></div></div>';
+      return;
+    }
+    host.innerHTML = '' +
+      '<div class="mon-wrap">' +
+      '  <div class="mon-head">' +
+      '    <h2>运行日志</h2><span class="mon-sub">时间倒序（最新在最上）· 按记录块整块取，不吐半截异常栈</span>' +
+      '    <span class="mon-spacer"></span>' +
+      '    <button class="mon-btn" id="monLogRefresh" type="button">刷新</button>' +
+      '    <button class="mon-btn" id="monLogExport" type="button">导出 .log</button>' +
+      '  </div>' +
+      '  <div class="mon-card">' +
+      '    <div class="mon-head" style="margin-bottom:8px"><div class="mon-seg" id="monLogLines">' +
+      [200, 500, 1000, 2000].map(function (n) {
+        return '<button type="button" class="' + (S.logsLines === n ? 'active' : '') + '" data-lines="' + n + '">' + n + ' 行</button>';
+      }).join('') +
+      '</div><span class="mon-spacer"></span><span class="mon-sub" id="monLogMeta"></span></div>' +
+      '    <pre class="mon-pre" id="monLogPre">读取中…</pre>' +
+      '  </div>' +
+      '</div>';
+
+    $$('#monLogLines button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        S.logsLines = Number(b.dataset.lines);
+        $$('#monLogLines button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        loadLogs();
+      });
+    });
+    $('#monLogRefresh').addEventListener('click', loadLogs);
+    $('#monLogExport').addEventListener('click', exportLogs);
+    loadLogs();
+  }
+
+  function loadLogs() {
+    var pre = $('#monLogPre');
+    if (!pre) return;
+    api('GET', '/api/monitor/logs?lines=' + S.logsLines).then(function (r) {
+      S.logs = r;
+      var meta = $('#monLogMeta');
+      if (meta) meta.textContent = '返回 ' + (r.lines || []).length + ' 行 / 全文件 ' + (r.total || 0) + ' 行';
+      pre.textContent = (r.lines && r.lines.length) ? r.lines.join('\n') : '（暂无日志）';
+      pre.scrollTop = 0;
+    }).catch(function (e) { pre.textContent = '读取失败：' + e.message; });
+  }
+
+  /** 导出当前行数档位下的日志（原「配置 → 系统信息 → 导出日志」搬到这里） */
+  function exportLogs() {
+    var lines = (S.logs && S.logs.lines) || [];
+    if (!lines.length) { toast('没有可导出的日志，先刷新一下', true); return; }
+    var blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'onenvr-' + new Date().toISOString().slice(0, 10) + '.log';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    toast('已导出 ' + lines.length + ' 行日志');
+  }
+
+  /* ============================================================
+     三、配置面板
+     ============================================================ */
+
+  /* ---------- 3.1 录像巡检（#panel-monitor） ---------- */
+  function loadCfg() {
+    return api('GET', '/api/monitor/config').then(function (c) { S.cfg = c; return c; });
+  }
+
+  function enterMonitorPanel() {
+    var host = $('#panel-monitor');
+    if (!host) return;
+    if (!isStaff()) { host.innerHTML = notice('录像巡检', '仅管理员与操作员可以查看巡检配置'); return; }
+    host.innerHTML = loading('录像巡检');
+    loadCfg().then(paintMonitorPanel)
+      .catch(function (e) { host.innerHTML = notice('录像巡检', '读取失败：' + e.message); });
+  }
+
+  function paintMonitorPanel() {
+    var host = $('#panel-monitor');
+    if (!host) return;
+    var c = S.cfg || {};
+    var d = c.config || {};
+    var dq = d.daily || {};
+    host.innerHTML = cfgHead('录像巡检',
+        '<button class="tb-btn" id="monScanNow" type="button">立即巡检</button>' +
+        '<button class="tb-btn" id="monReportNow" type="button">立即推送日报</button>' +
+        '<button class="tb-btn primary" id="monSaveCfg" type="button">保存</button>') +
+      card('断流巡检与每日日报',
+        '<div class="mon-form">' +
+        fieldToggle('monEnabled', '启用断流巡检', d.enabled) +
+        fieldNum('monThreshold', '断流阈值（分钟）', d.thresholdMin, '超过这么久没有新录像就告警', 1, 1440) +
+        fieldNum('monScanSec', '巡检间隔（秒）', d.scanIntervalSec, '最小 15 秒', 15, 3600) +
+        fieldNum('monRepeat', '同通道重推间隔（分钟）', d.alertRepeatMin, '0 = 只提醒一次', 0, 1440) +
+        fieldNum('monFloor', '断流清单最小间隔（分钟）', d.outageFloorMin, '档案统计里低于此值的缝隙不算', 1, 60) +
+        fieldToggle('monMotionSkip', '事件录像（motion）模式不判断流', d.motionSkip) +
+        fieldToggle('monDailyOn', '启用每日日报', dq.enabled) +
+        fieldTime('monDailyTime', '日报推送时间（HH:MM）', dq.time) +
+        '</div>') +
+      '<div class="cfg-foot"><span class="hint" id="monCfgOut"></span></div>';
+
+    $('#monSaveCfg').addEventListener('click', function () {
+      var patch = {
+        enabled: $('#monEnabled').checked,
+        thresholdMin: Number($('#monThreshold').value),
+        scanIntervalSec: Number($('#monScanSec').value),
+        alertRepeatMin: Number($('#monRepeat').value),
+        outageFloorMin: $('#monFloor').value === '' ? undefined : Number($('#monFloor').value),
+        motionSkip: $('#monMotionSkip').checked,
+        daily: { enabled: $('#monDailyOn').checked, time: $('#monDailyTime').value.trim() },
+      };
+      api('PUT', '/api/monitor/config', patch).then(function (r) {
+        S.cfg = r;
+        toast('巡检配置已保存');
+        $('#monCfgOut').textContent = '已保存：阈值 ' + r.config.thresholdMin + ' 分钟 · 巡检每 ' + r.config.scanIntervalSec +
+          ' 秒 · 日报 ' + (r.config.daily.enabled ? r.config.daily.time : '关闭');
+      }).catch(function (e) { toast('保存失败：' + e.message, true); });
+    });
+
+    $('#monScanNow').addEventListener('click', function () {
+      api('POST', '/api/monitor/scan', {}).then(function (r) {
+        if (!r.items.length) { $('#monCfgOut').textContent = '巡检完成：当前没有通道断流'; return; }
+        $('#monCfgOut').textContent = '巡检完成，断流通道：' + r.items.map(function (it) {
+          return 'ch' + pad2(it.idx) + ' ' + it.name + '（' + fmtDur(it.gapMs) + '）';
+        }).join('；');
+      }).catch(function (e) { toast(e.message, true); });
+    });
+
+    $('#monReportNow').addEventListener('click', function () {
+      api('POST', '/api/monitor/report', {}).then(function (r) {
+        $('#monCfgOut').textContent = '日报 ' + r.date + '：' + (r.push && r.push.sent ? '已发出 ' + r.push.sent + ' 条' : '未发出（' + ((r.push && r.push.skipped) || '无启用通道') + '）');
+      }).catch(function (e) { toast('发送失败：' + e.message, true); });
     });
   }
 
-  function paintConfig() {
-    var c = S.cfg, n = S.notify;
-    var d = (c && c.cfg) || {};
-    var dq = d.daily || {}, up = d.upstream || {};
-    var html = '';
+  /* ---------- 3.2 源端巡检（#panel-upstream） ---------- */
+  function enterUpstreamPanel() {
+    var host = $('#panel-upstream');
+    if (!host) return;
+    if (!isStaff()) { host.innerHTML = notice('源端巡检', '仅管理员与操作员可以查看源端巡检'); return; }
+    host.innerHTML = loading('源端巡检');
+    loadCfg().then(paintUpstreamPanel)
+      .catch(function (e) { host.innerHTML = notice('源端巡检', '读取失败：' + e.message); });
+  }
 
-    html += '<div class="mon-card"><h3>录像监控 <span class="mon-sub">断流巡检与每日日报</span></h3>' +
-      '<div class="mon-form">' +
-      fieldToggle('monEnabled', '启用断流巡检', c.enabled) +
-      fieldNum('monThreshold', '断流阈值（分钟）', d.thresholdMin, '超过这么久没有新录像就告警', 1, 1440) +
-      fieldNum('monScanSec', '巡检间隔（秒）', d.scanIntervalSec, '最小 15 秒', 15, 3600) +
-      fieldNum('monRepeat', '同通道重推间隔（分钟）', d.alertRepeatMin, '0 = 只提醒一次', 0, 1440) +
-      fieldNum('monFloor', '断流清单最小间隔（分钟）', d.outageFloorMin, '档案统计里低于此值的缝隙不算', 1, 60) +
-      fieldToggle('monMotionSkip', '事件录像（motion）模式不判断流', d.motionSkip) +
-      fieldToggle('monDailyOn', '启用每日日报', dq.enabled) +
-      fieldTime('monDailyTime', '日报推送时间（HH:MM）', dq.time) +
-      '</div>' +
-      '<div class="mon-actions"><button class="mon-btn primary" id="monSaveCfg" type="button">保存</button>' +
-      '<button class="mon-btn" id="monScanNow" type="button">立即巡检（只出结果）</button>' +
-      '<button class="mon-btn" id="monReportNow" type="button">立即推送日报</button></div>' +
-      '<div id="monCfgOut" class="mon-sub" style="margin-top:8px"></div></div>';
+  function paintUpstreamPanel() {
+    var host = $('#panel-upstream');
+    if (!host) return;
+    var up = ((S.cfg && S.cfg.config) || {}).upstream || {};
+    host.innerHTML = cfgHead('源端巡检',
+        '<button class="tb-btn" id="upCheckNow" type="button">立即巡检源端</button>' +
+        '<button class="tb-btn primary" id="upSave" type="button">保存</button>') +
+      card('源端 /health 巡检',
+        '<p class="cf-note-line" style="margin-bottom:8px">地址留空 = 巡检 OneNVR 自己；填 EasyNVR 地址 = 巡检外部源端 /health。</p>' +
+        '<div class="mon-form">' +
+        fieldToggle('upEnabled', '启用源端巡检', up.enabled) +
+        fieldText('upUrl', '源端地址（可留空）', up.url || '', '例：http://192.168.1.10:8080 或 https://nvr.example.com:8443（只取源站 + /health）') +
+        fieldNum('upInterval', '巡检间隔（秒）', up.intervalSec, '最小 60 秒', 60, 86400) +
+        fieldNum('upWarnDays', '授权临期预警（天）', up.expireWarnDays, 'deadline 距今不足这么久就提醒', 0, 365) +
+        fieldNum('upRepeatH', '同等级重推（小时）', up.repeatHours, '0 = 同等级只提醒一次；临期固定每天一次', 0, 720) +
+        '</div>') +
+      '<div class="cfg-foot"><span class="hint" id="monUpOut"></span></div>';
 
-    html += '<div class="mon-card" style="margin-top:12px"><h3>源端巡检 <span class="mon-sub">地址留空 = 巡检 OneNVR 自己；填 EasyNVR 地址 = 巡检外部源端 /health</span></h3>' +
-      '<div class="mon-form">' +
-      fieldToggle('upEnabled', '启用源端巡检', up.enabled) +
-      fieldText('upUrl', '源端地址（可留空）', up.url || '', '例：http://192.168.1.10:8080 或 https://nvr.example.com:8443（只取源站 + /health）') +
-      fieldNum('upInterval', '巡检间隔（秒）', up.intervalSec, '最小 60 秒', 60, 86400) +
-      fieldNum('upWarnDays', '授权临期预警（天）', up.expireWarnDays, 'deadline 距今不足这么久就提醒', 0, 365) +
-      fieldNum('upRepeatH', '同等级重推（小时）', up.repeatHours, '0 = 同等级只提醒一次；临期固定每天一次', 0, 720) +
-      '</div>' +
-      '<div class="mon-actions"><button class="mon-btn" id="upCheckNow" type="button">立即巡检源端</button></div>' +
-      '<div id="monUpOut" class="mon-sub" style="margin-top:8px"></div></div>';
+    $('#upSave').addEventListener('click', function () {
+      var patch = {
+        upstream: {
+          enabled: $('#upEnabled').checked,
+          url: $('#upUrl').value.trim(),
+          intervalSec: Number($('#upInterval').value),
+          expireWarnDays: Number($('#upWarnDays').value),
+          repeatHours: Number($('#upRepeatH').value),
+        },
+      };
+      api('PUT', '/api/monitor/config', patch).then(function (r) {
+        S.cfg = r;
+        toast('源端巡检配置已保存');
+        var u = r.config.upstream;
+        $('#monUpOut').textContent = '已保存：' + (u.enabled ? '已启用' : '已关闭') +
+          ' · 每 ' + u.intervalSec + ' 秒 · 目标 ' + (u.url || 'OneNVR 自己');
+      }).catch(function (e) { toast('保存失败：' + e.message, true); });
+    });
 
-    html += '<div class="mon-card" style="margin-top:12px"><h3>推送通道 <span class="mon-sub">钉钉（含加签）/ 飞书 / 企业微信 / 邮件 SMTP / 通用 Webhook，可多条并存</span></h3>' +
-      '<div class="mon-form">' +
-      fieldToggle('nfEnabled', '启用告警推送', n.enabled) +
-      fieldNum('nfMinInt', '全局限流（秒）', n.minIntervalSec, '同一事件的最小间隔', 0, 3600) +
-      fieldText('nfQuietFrom', '免打扰开始（HH:MM）', n.quietFrom || '', '留空不启用') +
-      fieldText('nfQuietTo', '免打扰结束（HH:MM）', n.quietTo || '', '留空不启用') +
-      '</div>' +
-      '<div class="mon-form" style="margin-top:10px"><div class="mon-field"><label>推送哪些事件</label><div class="mon-actions" id="nfEvents" style="margin-top:0">' +
-      EVENTS.map(function (ev) {
-        return '<label class="mon-sub" style="display:inline-flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" data-ev="' + ev[0] + '"' +
-          ((n.events || {})[ev[0]] !== false ? ' checked' : '') + '>' + ev[1] + '</label>';
-      }).join('') +
-      '</div></div></div>' +
-      '<div id="nfChList" style="margin-top:10px"></div>' +
-      '<div class="mon-actions"><button class="mon-btn" id="nfAdd" type="button">＋ 添加通道</button>' +
-      '<button class="mon-btn primary" id="nfSave" type="button">保存推送设置</button>' +
-      '<button class="mon-btn" id="nfTest" type="button">发测试消息</button></div>' +
-      '<div id="nfOut" class="mon-sub" style="margin-top:8px"></div></div>';
+    $('#upCheckNow').addEventListener('click', function () {
+      api('POST', '/api/monitor/upstream/check', {}).then(function (r) {
+        $('#monUpOut').textContent = '巡检结果：' + r.label + '（' + r.level + '）· ' + (r.mode === 'self' ? '巡检自己' : r.url) + (r.detail ? ' · ' + r.detail : '');
+      }).catch(function (e) { toast(e.message, true); });
+    });
+  }
 
-    $('#monBody').innerHTML = html;
+  /* ---------- 3.3 告警通知（#panel-alert）：多通道推送 ---------- */
+  function enterAlertPanel() {
+    var host = $('#panel-alert');
+    if (!host) return;
+    if (!isAdmin()) { host.innerHTML = notice('告警通知', '仅管理员可以查看与修改推送通道'); return; }
+    host.innerHTML = loading('告警通知');
+    api('GET', '/api/monitor/notify').then(function (n) {
+      S.notify = n;
+      paintAlertPanel();
+    }).catch(function (e) {
+      host.innerHTML = notice('告警通知', '读取失败：' + e.message);
+    });
+  }
+
+  function paintAlertPanel() {
+    var host = $('#panel-alert');
+    if (!host) return;
+    var n = S.notify || {};
+    host.innerHTML = cfgHead('告警通知',
+        '<button class="tb-btn" id="nfAdd" type="button">＋ 添加通道</button>' +
+        '<button class="tb-btn" id="nfTest" type="button">发测试消息</button>' +
+        '<button class="tb-btn primary" id="nfSave" type="button">保存并应用</button>') +
+      card('推送总开关与限流',
+        '<div class="mon-form">' +
+        fieldToggle('nfEnabled', '启用告警推送', n.enabled) +
+        fieldNum('nfMinInt', '全局限流（秒）', n.minIntervalSec, '同一事件的最小间隔', 0, 3600) +
+        fieldText('nfQuietFrom', '免打扰开始（HH:MM）', n.quietFrom || '', '留空不启用') +
+        fieldText('nfQuietTo', '免打扰结束（HH:MM）', n.quietTo || '', '留空不启用') +
+        '</div>' +
+        '<div class="mon-form" style="margin-top:10px"><div class="mon-field"><label>推送哪些事件</label>' +
+        '<div class="mon-actions" id="nfEvents" style="margin-top:0">' +
+        EVENTS.map(function (ev) {
+          return '<label class="mon-sub" style="display:inline-flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" data-ev="' + ev[0] + '"' +
+            ((n.events || {})[ev[0]] !== false ? ' checked' : '') + '>' + ev[1] + '</label>';
+        }).join('') +
+        '</div></div></div>') +
+      '<div class="mon-sub" style="margin:14px 0 6px">推送通道 <span class="mon-sub">钉钉（含加签）/ 飞书 / 企业微信 / 邮件 SMTP / 通用 Webhook，可多条并存</span></div>' +
+      '<div id="nfChList"></div>' +
+      '<div class="cfg-foot"><span class="hint" id="nfOut"></span></div>';
+
     paintChannelRows();
-    bindConfigEvents();
-  }
-
-  function fieldToggle(id, label, val) {
-    return '<div class="mon-field inline"><input type="checkbox" id="' + id + '"' + (val ? ' checked' : '') + '>' +
-      '<label for="' + id + '">' + esc(label) + '</label></div>';
-  }
-  function fieldNum(id, label, val, hint, min, max) {
-    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
-      '<input type="number" id="' + id + '" value="' + esc(val == null ? '' : val) + '"' +
-      (min != null ? ' min="' + min + '"' : '') + (max != null ? ' max="' + max + '"' : '') + '>' +
-      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
-  }
-  function fieldText(id, label, val, hint) {
-    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
-      '<input type="text" id="' + id + '" value="' + esc(val || '') + '" spellcheck="false" autocomplete="off">' +
-      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>';
-  }
-  function fieldTime(id, label, val) {
-    return '<div class="mon-field"><label for="' + id + '">' + esc(label) + '</label>' +
-      '<input type="text" id="' + id + '" value="' + esc(val || '08:00') + '" placeholder="08:00" spellcheck="false"></div>';
+    $('#nfAdd').addEventListener('click', function () {
+      readChannelRows();
+      nfRows.push({
+        id: '', name: '', kind: 'dingtalk', url: '', enabled: true, secretSet: false, secret: '',
+        email: { host: '', port: 465, secure: true, user: '', pass: '', from: '', to: '', passSet: false },
+      });
+      paintChannelRowsFromRows();
+    });
+    $('#nfSave').addEventListener('click', function () {
+      readChannelRows();
+      saveChannels().catch(function (e) { toast('保存失败：' + e.message, true); });
+    });
+    $('#nfTest').addEventListener('click', function () {
+      readChannelRows();
+      saveChannels().then(function () { return api('POST', '/api/monitor/notify/test', {}); })
+        .then(function (r) { toast('测试消息已发出（' + (r.sent || 0) + ' 条）'); })
+        .catch(function (e) { toast('测试失败：' + e.message, true); });
+    });
   }
 
   var nfRows = [];
@@ -397,12 +597,12 @@
       };
     });
     if (!nfRows.length) {
-      host.innerHTML = '<div class="mon-empty">还没有推送通道，点「添加通道」建一条</div>';
+      host.innerHTML = '<div class="mon-card"><div class="mon-empty">还没有推送通道，点「添加通道」建一条</div></div>';
       return;
     }
     var html = '';
     nfRows.forEach(function (r, i) {
-      html += '<div class="mon-card" data-nfi="' + i + '" style="margin-bottom:8px;padding:10px">' +
+      html += '<div class="mon-card" data-nfi="' + i + '" style="margin-bottom:8px;padding:12px 14px">' +
         '<div class="mon-form">' +
         '<div class="mon-field"><label>类型</label><select data-f="kind">' +
         Object.keys(KIND_LABEL).map(function (k) {
@@ -431,25 +631,25 @@
     host.innerHTML = html;
     function syncZones() {
       nfRows.forEach(function (r, i) {
-        var card = host.querySelector('[data-nfi="' + i + '"]');
-        if (!card) return;
+        var c = host.querySelector('[data-nfi="' + i + '"]');
+        if (!c) return;
         var isMail = r.kind === 'email';
-        card.querySelector('[data-zone="web"]').style.display = isMail ? 'none' : '';
-        card.querySelector('[data-zone="email"]').style.display = isMail ? '' : 'none';
+        c.querySelector('[data-zone="web"]').style.display = isMail ? 'none' : '';
+        c.querySelector('[data-zone="email"]').style.display = isMail ? '' : 'none';
       });
     }
-    host.querySelectorAll('[data-nfi]').forEach(function (card) {
-      var i = Number(card.dataset.nfi);
-      card.querySelector('[data-f="kind"]').addEventListener('change', function (e) {
+    host.querySelectorAll('[data-nfi]').forEach(function (c) {
+      var i = Number(c.dataset.nfi);
+      c.querySelector('[data-f="kind"]').addEventListener('change', function (e) {
         nfRows[i].kind = e.target.value;
         syncZones();
       });
-      card.querySelector('[data-act="del"]').addEventListener('click', function () {
+      c.querySelector('[data-act="del"]').addEventListener('click', function () {
         readChannelRows();
         nfRows.splice(i, 1);
         paintChannelRowsFromRows();
       });
-      card.querySelector('[data-act="test"]').addEventListener('click', function () {
+      c.querySelector('[data-act="test"]').addEventListener('click', function () {
         readChannelRows();
         saveChannels().then(function () { return api('POST', '/api/monitor/notify/test', { id: nfRows[i] && nfRows[i].id }); })
           .then(function (r) { toast('测试消息已发出（' + (r.sent || 0) + ' 条）'); })
@@ -471,11 +671,11 @@
   function readChannelRows() {
     var host = $('#nfChList');
     if (!host) return;
-    host.querySelectorAll('[data-nfi]').forEach(function (card) {
-      var i = Number(card.dataset.nfi), r = nfRows[i];
+    host.querySelectorAll('[data-nfi]').forEach(function (c) {
+      var i = Number(c.dataset.nfi), r = nfRows[i];
       if (!r) return;
-      function v(f) { var el = card.querySelector('[data-f="' + f + '"]'); return el ? el.value : ''; }
-      function ck(f) { var el = card.querySelector('[data-f="' + f + '"]'); return !!(el && el.checked); }
+      function v(f) { var el = c.querySelector('[data-f="' + f + '"]'); return el ? el.value : ''; }
+      function ck(f) { var el = c.querySelector('[data-f="' + f + '"]'); return !!(el && el.checked); }
       r.kind = v('kind') || r.kind;
       r.name = v('name').trim();
       r.url = v('url').trim();
@@ -517,87 +717,37 @@
     });
   }
 
-  function bindConfigEvents() {
-    $('#monSaveCfg').addEventListener('click', function () {
-      var patch = {
-        enabled: $('#monEnabled').checked,
-        thresholdMin: Number($('#monThreshold').value),
-        scanIntervalSec: Number($('#monScanSec').value),
-        alertRepeatMin: Number($('#monRepeat').value),
-        outageFloorMin: Number($('#monFloor').value),
-        motionSkip: $('#monMotionSkip').checked,
-        daily: { enabled: $('#monDailyOn').checked, time: $('#monDailyTime').value.trim() },
-        upstream: {
-          enabled: $('#upEnabled').checked,
-          url: $('#upUrl').value.trim(),
-          intervalSec: Number($('#upInterval').value),
-          expireWarnDays: Number($('#upWarnDays').value),
-          repeatHours: Number($('#upRepeatH').value),
-        },
-      };
-      api('PUT', '/api/monitor/config', patch).then(function (r) {
-        S.cfg = r;
-        toast('监控配置已保存');
-        $('#monCfgOut').textContent = '已保存：阈值 ' + r.cfg.thresholdMin + ' 分钟 · 巡检每 ' + r.cfg.scanIntervalSec + ' 秒 · 日报 ' + (r.cfg.daily.enabled ? r.cfg.daily.time : '关闭');
-      }).catch(function (e) { toast('保存失败：' + e.message, true); });
-    });
+  /* ---------- 3.4 配置备份（#panel-backup）：本机快照 + JSON 导出/导入 ---------- */
+  function enterBackupPanel() {
+    var host = $('#panel-backup');
+    if (!host) return;
+    if (!isAdmin()) { host.innerHTML = notice('配置备份', '仅管理员可以查看与操作配置备份'); return; }
+    host.innerHTML = cfgHead('配置备份',
+        '<button class="tb-btn" id="btnConfigBackup" type="button">导出配置（JSON）</button>' +
+        '<button class="tb-btn" id="btnConfigRestore" type="button">导入配置（JSON）</button>' +
+        '<input type="file" id="fileConfigRestore" accept=".json,application/json" style="display:none">' +
+        '<button class="tb-btn primary" id="monBkNew" type="button">立即备份</button>') +
+      card('本机快照 <span class="hint">tar.gz · 落在服务端 backups/，保留最近 20 份</span>',
+        '<div id="monBk"><div class="mon-empty">读取中…</div></div>') +
+      card('导出 / 导入 <span class="hint">JSON · 可一键恢复，也能搬到另一台</span>',
+        '<p class="cf-note-line">导出打包 nvr.conf 与通道、用户、录像计划、设置四张表（摄像机密码为密文，密钥不随包导出）。' +
+        '导入会<b>整体覆盖</b>当前配置并立即生效，端口 / 时区类改动需重启应用才完全生效。</p>') +
+      '<div class="cfg-foot"><span class="hint">两件事不一样：本机快照留档用（不含录像与运行数据，恢复请走「导入配置」或手工回填 settings.json）；JSON 导出件才是能一键导入的那份。</span></div>';
 
-    $('#monScanNow').addEventListener('click', function () {
-      api('POST', '/api/monitor/scan', {}).then(function (r) {
-        if (!r.items.length) { $('#monCfgOut').textContent = '巡检完成：当前没有通道断流'; return; }
-        $('#monCfgOut').textContent = '巡检完成，断流通道：' + r.items.map(function (it) {
-          return 'ch' + pad2(it.idx) + ' ' + it.name + '（' + fmtDur(it.gapMs) + '）';
-        }).join('；');
-      }).catch(function (e) { toast(e.message, true); });
-    });
-
-    $('#monReportNow').addEventListener('click', function () {
-      api('POST', '/api/monitor/report', {}).then(function (r) {
-        $('#monCfgOut').textContent = '日报 ' + r.date + '：' + (r.push && r.push.sent ? '已发出 ' + r.push.sent + ' 条' : '未发出（' + ((r.push && r.push.skipped) || '无启用通道') + '）');
-        if (r.text) $$('#monBody pre').forEach(function () {});
-      }).catch(function (e) { toast('发送失败：' + e.message, true); });
-    });
-
-    $('#upCheckNow').addEventListener('click', function () {
-      api('POST', '/api/monitor/upstream/check', {}).then(function (r) {
-        S.upResult = r;
-        $('#monUpOut').textContent = '巡检结果：' + r.label + '（' + r.level + '）· ' + (r.mode === 'self' ? '巡检自己' : r.url) + (r.detail ? ' · ' + r.detail : '');
-      }).catch(function (e) { toast(e.message, true); });
-    });
-
-    $('#nfAdd').addEventListener('click', function () {
-      readChannelRows();
-      nfRows.push({
-        id: '', name: '', kind: 'dingtalk', url: '', enabled: true, secretSet: false, secret: '',
-        email: { host: '', port: 465, secure: true, user: '', pass: '', from: '', to: '', passSet: false },
-      });
-      paintChannelRowsFromRows();
-    });
-
-    $('#nfSave').addEventListener('click', function () {
-      readChannelRows();
-      saveChannels().catch(function (e) { toast('保存失败：' + e.message, true); });
-    });
-
-    $('#nfTest').addEventListener('click', function () {
-      readChannelRows();
-      saveChannels().then(function () { return api('POST', '/api/monitor/notify/test', {}); })
-        .then(function (r) { toast('测试消息已发出（' + (r.sent || 0) + ' 条）'); })
-        .catch(function (e) { toast('测试失败：' + e.message, true); });
-    });
-  }
-
-  /* ---------------- 备份 ---------------- */
-  function renderBackup(body) {
-    body.innerHTML = '<div class="mon-card"><h3>配置备份 <span class="mon-sub">settings（含监控/推送/通道全量配置）打包 tar.gz，可下载留档</span></h3>' +
-      '<div id="monBk"><div class="mon-empty">读取中…</div></div>' +
-      '<div class="mon-actions"><button class="mon-btn primary" id="monBkNew" type="button">立即备份</button></div>' +
-      '<div class="mon-sub" style="margin-top:6px">说明：备份不含录像文件与数据库运行数据；恢复配置请用「配置 → 导入配置」。</div></div>';
     $('#monBkNew').addEventListener('click', function () {
       api('POST', '/api/monitor/backups', {}).then(function (r) {
         toast('已生成备份：' + r.item.name);
         loadBackups();
       }).catch(function (e) { toast(e.message, true); });
+    });
+    $('#btnConfigBackup').addEventListener('click', function () {
+      if (window.__nvrApp && window.__nvrApp.exportConfig) window.__nvrApp.exportConfig();
+    });
+    $('#btnConfigRestore').addEventListener('click', function () { $('#fileConfigRestore').click(); });
+    $('#fileConfigRestore').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (f && window.__nvrApp && window.__nvrApp.restoreConfig) window.__nvrApp.restoreConfig(f);
+      e.target.value = '';
     });
     loadBackups();
   }
@@ -606,13 +756,18 @@
     api('GET', '/api/monitor/backups').then(function (r) {
       S.backups = r;
       paintBackups();
-    }).catch(function (e) { $('#monBk').innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>'; });
+    }).catch(function (e) {
+      var el = $('#monBk');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
+    });
   }
 
   function paintBackups() {
+    var el = $('#monBk');
+    if (!el) return;
     var items = (S.backups && S.backups.items) || [];
     if (!items.length) {
-      $('#monBk').innerHTML = '<div class="mon-empty">还没有备份，点「立即备份」生成一份</div>';
+      el.innerHTML = '<div class="mon-empty">还没有备份，点「立即备份」生成一份</div>';
       return;
     }
     var html = '<div class="mon-scroll"><table class="mon-table"><thead><tr><th>文件</th><th class="num">大小</th><th>时间</th><th class="num">操作</th></tr></thead><tbody>';
@@ -623,7 +778,7 @@
         '<button class="mon-btn danger" data-bkdel="' + esc(it.name) + '" type="button">删除</button></td></tr>';
     });
     html += '</tbody></table></div>';
-    $('#monBk').innerHTML = html;
+    el.innerHTML = html;
     $$('[data-bkdel]').forEach(function (b) {
       b.addEventListener('click', function () {
         if (!confirm('删除备份 ' + b.dataset.bkdel + '？')) return;
@@ -634,71 +789,42 @@
     });
   }
 
-  /* ---------------- 日志 ---------------- */
-  function renderLogs(body) {
-    body.innerHTML = '<div class="mon-card"><h3>运行日志 <span class="mon-sub">时间倒序（最新在最上）· 按记录块整块取，不吐半截异常栈</span></h3>' +
-      '<div class="mon-head" style="margin-bottom:8px"><div class="mon-seg" id="monLogLines">' +
-      [200, 500, 1000, 2000].map(function (n) {
-        return '<button type="button" class="' + (S.logsLines === n ? 'active' : '') + '" data-lines="' + n + '">' + n + ' 行</button>';
-      }).join('') +
-      '</div><span class="mon-spacer"></span><span class="mon-sub" id="monLogMeta"></span></div>' +
-      '<pre class="mon-pre" id="monLogPre">读取中…</pre></div>';
-    $$('#monLogLines button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        S.logsLines = Number(b.dataset.lines);
-        $$('#monLogLines button').forEach(function (x) { x.classList.toggle('active', x === b); });
-        loadLogs();
-      });
-    });
-    loadLogs();
+  /* ============================================================
+     四、生命周期：由 app.js 的 switchPage / 配置页侧栏调用
+     ============================================================ */
+  function enterOverview() { paintOverviewPage(); }
+  function enterLogs() { paintLogsPage(); }
+
+  function enterPanel(name) {
+    if (name === 'monitor') enterMonitorPanel();
+    else if (name === 'upstream') enterUpstreamPanel();
+    else if (name === 'alert') enterAlertPanel();
+    else if (name === 'backup') enterBackupPanel();
+    // 其它面板归 app.js 自己管，这里直接忽略
   }
 
-  function loadLogs() {
-    api('GET', '/api/monitor/logs?lines=' + S.logsLines).then(function (r) {
-      S.logs = r;
-      var meta = $('#monLogMeta');
-      if (meta) meta.textContent = '返回 ' + (r.lines || []).length + ' 行 / 全文件 ' + (r.total || 0) + ' 行';
-      $('#monLogPre').textContent = (r.lines && r.lines.length) ? r.lines.join('\n') : '（暂无日志）';
-      $('#monLogPre').scrollTop = 0;
-    }).catch(function (e) { $('#monLogPre').textContent = '读取失败：' + e.message; });
-  }
-
-  /* ---------------- 生命周期 ---------------- */
+  /** 15 秒定时刷新：只在「概况」「日志」两页生效；配置面板不自动刷，避免冲掉正在输入的值 */
   function refresh(force) {
-    if (!S.inited) return;
-    if (S.busy && !force) return;
-    if (S.sub === 'overview') { loadOverview(); loadOutages(); }
-    else if (S.sub === 'config') { /* 配置页不自动刷新，避免冲掉输入 */ }
-    else if (S.sub === 'backup') loadBackups();
-    else loadLogs();
-  }
-
-  function enter() {
-    var host = $('#page-monitor');
-    if (!host) return;
-    S.inited = true;
-    paint();
+    var ov = $('#page-overview');
+    var lg = $('#page-logs');
+    if (force !== true && document.hidden) return;
+    if (ov && ov.classList.contains('active')) { loadOverview(); loadOutages(); return; }
+    if (lg && lg.classList.contains('active') && isAdmin()) loadLogs();
   }
 
   function init() {
-    var host = $('#page-monitor');
-    if (!host) return;
-    // 借 app.js 的页签点击：它负责切 .page.active，我们负责填内容
-    var tabs = $('#tabs');
-    if (tabs) {
-      tabs.addEventListener('click', function (e) {
-        var b = e.target.closest ? e.target.closest('.tab') : null;
-        if (b && b.dataset.page === 'monitor') enter();
-      });
-    }
-    if ((location.hash || '') === '#monitor') enter();
-    S.timer = setInterval(function () {
-      if (host.classList.contains('active')) refresh(false);
-    }, 15000);
+    if (!$('#page-overview') && !$('#panel-monitor')) return;
+    S.timer = setInterval(function () { refresh(false); }, 15000);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  window.MON = { enter: enter, refresh: refresh, state: S };
+  window.MON = {
+    enterOverview: enterOverview,
+    enterLogs: enterLogs,
+    enterPanel: enterPanel,
+    refresh: refresh,
+    state: S,
+  };
 })();

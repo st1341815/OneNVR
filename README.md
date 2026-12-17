@@ -3,7 +3,7 @@
 自有内核的网络录像应用（Node.js，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR 录像监控（erm）」迁入的录像监控能力，单个进程、单个界面、单个 fpk。
 
-- 应用名：`onenvr`　版本：`2.0.0`（manifest）
+- 应用名：`onenvr`　版本：`2.1.0`（manifest）
 - 后端：`app/server/src`（纯 Node ≥ 22.5，无需 npm install）
 - 前端：`app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`app/server/media/{ffmpeg,mediamtx}`（**不入库**，见下）
@@ -28,7 +28,7 @@ onenvr/                 ← fnpack 打包源目录（app/ 里的东西会落到 
     sys/upstream.js     源端巡检（外部 /health 或自身健康）
     sys/notify.js       多渠道推送：钉钉（加签）/ 飞书 / 企微 / SMTP / 通用 Webhook
     sys/backup.js       配置备份（tar.gz，本地目录落点）
-  app/server/public/    前端；monitor.js + monitor.css 是监控页，尽量不碰 292KB 的 app.js
+  app/server/public/    前端；monitor.js + monitor.css 负责「概况」「日志」两页与配置页的巡检/推送/备份面板，其余仍在 app.js
 test/selftest.js        node --test 自检（19 项）
 build.sh                一键构建 .fpk
 ```

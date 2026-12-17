@@ -314,10 +314,12 @@ EOF
 }
 
 nvr_node_bin() {
-  local b
+  local b d
   b="$(command -v node 2>/dev/null || true)"
-  if [ -z "$b" ] && [ -x "/var/apps/nodejs_v22/target/bin/node" ]; then
-    b="/var/apps/nodejs_v22/target/bin/node"
+  if [ -z "$b" ]; then
+    for d in /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v22/target/bin; do
+      if [ -x "$d/node" ]; then b="$d/node"; break; fi
+    done
   fi
   printf '%s' "$b"
 }

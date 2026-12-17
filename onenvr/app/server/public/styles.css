@@ -1233,8 +1233,10 @@ main{height:calc(100% - 56px);position:relative}
   .brand{min-width:0;gap:8px}
   .brand-txt{display:none}
   .logo{width:32px;height:32px;border-radius:7px;font-size:10px;letter-spacing:0}
-  .tabs{flex:1;gap:2px;justify-content:center;min-width:0}
-  .tab{height:30px;padding:0 12px;font-size:13px;letter-spacing:0;border-radius:5px}
+  /* 2.1 起顶栏 6 个页签（多了「概况」「日志」）：窄屏改横向滑动，不挤掉右侧状态灯 */
+  .tabs{flex:1;gap:2px;justify-content:flex-start;min-width:0;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{height:30px;padding:0 12px;font-size:13px;letter-spacing:0;border-radius:5px;flex:0 0 auto}
   /* 手机上不显示「谁登录了」——顶栏空间优先给状态灯与页签 */
   .top-right{gap:6px;font-size:11px;flex:0 0 auto}
   .clock,.sep,.user{display:none}

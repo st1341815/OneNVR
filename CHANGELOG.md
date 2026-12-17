@@ -2,6 +2,62 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.0 — 导航整合：配置与备份归位，概况 / 日志升到顶栏
+
+**背景**：2.0.0 并 erm 时为了不动 292 KB 的 `app.js`，把新能力挂在独立的「监控」页签里，
+结果同一件事出现了两套入口：告警通知（旧单 Webhook 表单 / 多通道推送）写的是**同一份**
+`settings['alert.cfg']`（`sys/notify.js` 里旧接口只写 `channels[0]`），互相覆盖；
+导出配置（JSON，能一键恢复）与配置备份（tar.gz，只能留档）叫法含糊；
+「导出日志」和监控的日志页是同一个文件的两种看法。本版只重排界面，**后端接口与库结构零改动**。
+
+**顶栏 5 → 6**：实况 · 回放 · 配置 · 事件 · **概况** · **日志**
+「监控」页签拆掉：概览 → 顶栏「概况」，日志 → 顶栏「日志」，
+监控配置 / 备份 → 「配置」页的「监控与备份」组（专业模式可见）。
+
+**整合了什么**
+
+- **告警通知只有一处**：配置 → 告警通知（常显）改渲染多通道推送（钉钉加签 / 飞书 / 企业微信 /
+  邮件 SMTP / 通用 Webhook + 9 项事件 + 限流 / 免打扰），旧的单 Webhook 表单退场。
+  `PUT /api/alert/settings` 后端原样保留（老接口仍能跑），前端不再调用。
+- **备份归一个面板**：配置 → 配置备份，上半是本机 tar.gz 快照（保留最近 20 份，可下载 / 删除），
+  下半是完整配置 JSON 的导出 / 导入（`nvr.conf` + 通道 / 用户 / 录像计划 / 设置四张表），
+  一页说明两者差别，不再各说各话。
+- **日志只有一个入口**：顶栏「日志」页（200/500/1000/2000 行档位 + 导出 .log）；
+  系统信息页脚的「导出配置 / 导入配置 / 导出日志」三个按钮移除。
+- **巡检配置不再两层深**：录像巡检（断流阈值 / 巡检间隔 / 重推间隔 / 断流清单最小间隔 /
+  motionSkip / 每日日报 + 立即巡检 + 立即推送日报）与源端巡检（独立面板，**新增独立保存按钮**，
+  原来靠总「保存」一起提交）各占一个面板。
+
+**代码改动（全在前端）**
+
+- `public/index.html`：`#tabs` 6 个页签；`#cfgTree` 新增 `监控与备份` 组（`adv-only`）；
+  `#panel-alert` 换成空容器，新增 `#panel-monitor` / `#panel-upstream` / `#panel-backup`；
+  `#panel-system` 页脚去掉重复按钮；`#page-monitor` → `#page-overview` + `#page-logs`。
+- `public/monitor.js`（703 → 830 行）：删掉子页签骨架 `skeleton()/paint()/S.sub`，
+  改为 5 个出口 `enterOverview() / enterLogs() / enterPanel('monitor'|'upstream'|'alert'|'backup')`；
+  面板箱体改用配置页的 `.cfg-head` / `.cf-card`，表单沿用 `mon-*`；15 秒定时刷新只作用于
+  概况 / 日志两页；无权限时面板直接给「仅管理员可见」提示，不再抛 403 toast。
+- `public/app.js`：`switchPage()` 增加 overview / logs 钩子；配置页侧栏点击统一转发
+  `MON.enterPanel()`；`boot()` 的 hash 解析支持新页 + **旧 hash 重定向**；
+  `exportConfig / restoreConfig` 挂到 `window.__nvrApp` 供备份面板复用；
+  删掉旧单 Webhook 表单的 4 个函数与 7 个已不存在的 DOM 绑定。
+- `public/monitor.css` / `styles.css`：`#page-overview,#page-logs` 容器规则、去掉 `.mon-tab*`、
+  `.mon-field` 里的勾选框不再被 `width:100%` 拉宽、配置页内面板收边；
+  ≤820px 顶栏 6 个页签改横向滑动（原来 5 个居中，6 个会挤掉右侧状态灯）。
+
+**兼容**
+
+| 旧链接 | 落点 |
+|---|---|
+| `#monitor` / `#monitor:overview` | 顶栏「概况」 |
+| `#monitor:logs` | 顶栏「日志」 |
+| `#monitor:config` | 配置 → 录像巡检（简易模式自动切专业） |
+| `#monitor:backup` | 配置 → 配置备份 |
+
+新 hash：`#overview`、`#logs`、`#config:monitor|upstream|alert|backup`。
+
+**升级注意**：纯前端改动，不涉及数据库迁移与后端接口。回滚 = 装回 2.0.0 的 `.fpk`。
+
 ## 2.0.0 — 网络录像内核 + 录像监控（合并版）
 
 **背景**：两套应用在同一个 NAS 上跑着同一件事的上下半场 —— `wangluonvr`（Node 内核，

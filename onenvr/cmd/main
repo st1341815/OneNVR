@@ -20,8 +20,16 @@ set -u
 
 APP_NAME="nvr"
 PORT="$(nvr_access_port)"
+# 不写 install_dep_apps（写了 appcenter-cli 会拒绝安装：依赖变更必须走 App Center UI），
+# 改为运行时自己找飞牛托管的 Node：v24 / v22 都认，有 PATH 里的 node 就优先用它
 NODEJS_DIR="/var/apps/nodejs_v22/target/bin"
-NODE_BIN="$(command -v node 2>/dev/null || echo "$NODEJS_DIR/node")"
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "$NODE_BIN" ]; then
+  for _d in /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v22/target/bin; do
+    if [ -x "$_d/node" ]; then NODE_BIN="$_d/node"; NODEJS_DIR="$_d"; break; fi
+  done
+fi
+[ -n "$NODE_BIN" ] || NODE_BIN="$NODEJS_DIR/node"
 
 APPDIR="${TRIM_APPDEST:-.}"
 SERVER_DIR="$APPDIR/server"
@@ -96,7 +104,7 @@ start() {
   fi
 
   if [ ! -x "$NODE_BIN" ]; then
-    fatal "未找到飞牛托管的 Node 运行时(nodejs_v22)：$NODE_BIN 。请在应用中心确认 nodejs_v22 已安装并启用。"
+    fatal "未找到飞牛托管的 Node 运行时：$NODE_BIN 。请在应用中心确认 nodejs_v22 或 nodejs_v24 已安装并启用。"
   fi
 
   local NODE_VER
