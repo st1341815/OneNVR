@@ -81,17 +81,52 @@ function routes(app, deps) {
 
   /* ---------------- 概览 ---------------- */
 
-  app.get('/api/monitor/overview', (ctx) => {
+  /** 概览 / 热力图共用：按权限裁剪通道与录像，再算一份统计 */
+  function buildOverview(ctx, range) {
     const user = requireAuth(ctx);
-    const range = RANGES.includes(ctx.query.range) ? ctx.query.range : 'today';
     const b = stats.rangeBounds(range, Date.now());
     let chans = monitor.dbChannels();
     const allowed = scope(user);
     if (allowed) chans = chans.filter((c) => allowed.has(Number(c.idx)));
     const recs = monitor.dbRecordings(b.from, b.to)
       .filter((r) => !allowed || allowed.has(Number((chans.find((c) => Number(c.id) === Number(r.channel_id)) || {}).idx)));
-    const ov = stats.computeOverview({ channels: chans, recordings: recs, from: b.from, to: b.to, now: Date.now() });
+    const ov = stats.computeOverview({ range: b.range, channels: chans, recordings: recs, from: b.from, to: b.to, now: Date.now() });
+    return ov;
+  }
+
+  app.get('/api/monitor/overview', (ctx) => {
+    requireAuth(ctx);
+    const range = RANGES.includes(ctx.query.range) ? ctx.query.range : 'today';
+    const ov = buildOverview(ctx, range);
     return { ok: true, range, ranges: RANGES, labels: { range: { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天' } }, overview: ov };
+  });
+
+  /**
+   * 录像覆盖热力图（2.1.8）：独立于概览页的时间范围，只认 7d / 30d，默认 7d。
+   * 结构与前端一一对应：cols = 24 个小时（00..23），rows = 日期（近 7 / 近 30 天，旧→新），
+   * 每个通道一份 cells[日期下标][小时下标]，null = 尚未发生的时段（今天还没到的小时）。
+   */
+  app.get('/api/monitor/heat', (ctx) => {
+    const range = ctx.query.range === '30d' ? '30d' : '7d';
+    const ov = buildOverview(ctx, range);
+    const heat = ov.heat || {};
+    const rows = (heat.rows || []).map((label, i) => ({ date: (ov.day_labels || [])[i] || label, label }));
+    return {
+      ok: true,
+      range,
+      range_label: ov.range_label,
+      from: ov.from,
+      to: ov.to,
+      start_str: ov.start_str,
+      end_str: ov.end_str,
+      cols: heat.cols || [],
+      rows,
+      day_labels: ov.day_labels || [],
+      channels: (heat.by_channel || []).map((g) => ({
+        channel: g.channel, label: g.label, cells: g.cells || [],
+      })),
+      generated_at: Date.now(),
+    };
   });
 
   app.get('/api/monitor/outages', (ctx) => {

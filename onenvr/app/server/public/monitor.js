@@ -19,6 +19,11 @@
     chartMode: (function () { try { return localStorage.getItem('onenvr.chartMode') === 'sum' ? 'sum' : 'channel'; } catch (e) { return 'channel'; } })(),
     ov: null,
     out: null,
+    /* 录像覆盖热力图：独立于上方时间范围（7 天 / 30 天，默认 7 天）+ 通道筛选 */
+    heatRange: '7d',
+    heatChannel: 'all',
+    heat: null,
+    heatSeq: 0,
     cfg: null,
     notify: null,
     backups: null,
@@ -28,6 +33,8 @@
   };
 
   var RANGE_LABEL = { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天' };
+  /* 录像覆盖热力图自己的时间范围（默认 7 天，选中态写死在页面上，不读 localStorage） */
+  var HEAT_RANGES = [['7d', '近 7 天'], ['30d', '近 30 天']];
   var BUCKET_LABEL = { all: '全部', le10: '≤10 分钟', b10_30: '10–30 分钟', b30_60: '30 分钟–1 小时', gt60: '> 1 小时' };
   var KIND_LABEL = { auto: '自动识别', dingtalk: '钉钉机器人', wecom: '企业微信机器人', feishu: '飞书机器人', generic: '通用 Webhook', email: '电子邮件 SMTP' };
   var EVENTS = [
@@ -172,7 +179,21 @@
       '    <div id="monPct"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
       '  <div class="mon-card">' +
-      '    <h3>录像覆盖热力图</h3>' +
+      '    <div class="mon-head" style="margin-bottom:6px">' +
+      '      <h3 style="margin:0">录像覆盖热力图</h3>' +
+      '      <span class="mon-sub" id="monHeatMeta"></span>' +
+      '      <span class="mon-spacer"></span>' +
+      '      <div class="mon-seg" id="monHeatRange">' +
+      HEAT_RANGES.map(function (r) {
+        return '<button type="button" data-hrange="' + r[0] + '"' + (S.heatRange === r[0] ? ' class="active"' : '') + '>' + r[1] + '</button>';
+      }).join('') +
+      '      </div>' +
+      '    </div>' +
+      '    <div class="mon-head" style="margin-bottom:8px">' +
+      '      <div class="mon-seg" id="monHeatChan"></div>' +
+      '      <span class="mon-spacer"></span>' +
+      '      <span class="mon-sub">横轴 0–24 时（每格 1 小时）· 纵轴日期（上旧下新）· 独立于上方时间范围</span>' +
+      '    </div>' +
       '    <div id="monHeat"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
       '  <div class="mon-card">' +
@@ -186,7 +207,22 @@
       '  </div>' +
       '</div>';
 
-    $('#monRefresh').addEventListener('click', function () { loadOverview(); loadOutages(); });
+    $('#monRefresh').addEventListener('click', function () { loadOverview(); loadOutages(); loadHeat(); });
+    $$('#monHeatRange button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (S.heatRange === b.dataset.hrange) return;
+        S.heatRange = b.dataset.hrange;
+        $$('#monHeatRange button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        // 立即清旧图再请求：迟到的旧范围响应会被 heatSeq 丢弃，不会串数据
+        loadHeat();
+      });
+    });
+    $('#monHeatChan').addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('button[data-hchan]');
+      if (!b) return;
+      S.heatChannel = b.dataset.hchan;
+      paintHeat();            // 同一份 heat 数据重绘，坐标轴与格子永远来自同一次响应
+    });
     $$('#monRange button').forEach(function (b) {
       b.addEventListener('click', function () {
         S.range = b.dataset.range;
@@ -208,6 +244,7 @@
     });
     loadOverview();
     loadOutages();
+    loadHeat();
   }
 
   function loadOverview() {
@@ -246,8 +283,6 @@
       '<span><i style="background:var(--ok)"></i>在线</span>' +
       '<span><i style="background:var(--panel-3)"></i>闲置</span></div>' +
       pctChart(ov));
-
-    setHtml('#monHeat', heatTable(ov.heat || {}, ov));
   }
 
   function setHtml(sel, html) { var el = $(sel); if (el) el.innerHTML = html; }
@@ -321,8 +356,10 @@
     h += '</tr></thead><tbody>';
     rows.forEach(function (r, ri) {
       h += '<tr><th class="rowh">' + esc(r) + '</th>';
-      (cells[ri] || []).forEach(function (v, ci) {
-        var tip = r + ' ' + (cols[ci] || '') + (v == null ? '：无数据' : '：' + (v * 100).toFixed(0) + '% 在录');
+      var line = cells[ri] || [];
+      cols.forEach(function (c, ci) {
+        var v = line[ci];
+        var tip = r + ' ' + c + ' 时' + (v == null ? '：未到时段' : '：' + Math.round(v * 100) + '% 在录');
         h += '<td style="background:' + heatBg(v) + '" title="' + esc(tip) + '"></td>';
       });
       h += '</tr>';
@@ -338,27 +375,93 @@
     return n ? s / n : null;
   }
 
-  function heatTable(heat, ov) {
-    var rows = heat.rows || [];
-    var cols = heat.cols || [];
-    var cells = heat.cells || [];
-    var groups = heat.by_channel || [];
-    if (!rows.length) return '<div class="mon-empty">没有数据</div>';
-    var rowH = rows.length <= 6 ? 30 : (rows.length <= 12 ? 24 : 18);
+  /* ---- 录像覆盖热力图 ----
+     独立数据源 /api/monitor/heat?range=7d|30d：有自己的「近 7 天 / 近 30 天」切换（默认 7 天）
+     和通道筛选，不随概览页的时间范围（今天/昨天/近7天/近30天）变化。
+     横轴固定 00..23 时，纵轴 = 窗口内每个自然日（旧→新），每通道一份 cells[日][时]。 */
+  function heatRangeLabel(r) {
+    var hit = HEAT_RANGES.filter(function (x) { return x[0] === r; })[0];
+    return hit ? hit[1] : '';
+  }
+  function todayKey() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function loadHeat() {
+    var seq = ++S.heatSeq;
+    var host = $('#monHeat');
+    // 切换范围立刻清掉旧图：旧范围的日期轴/格子不会留在页面上等新数据
+    if (host) host.innerHTML = '<div class="mon-empty">读取中…</div>';
+    var meta = $('#monHeatMeta');
+    if (meta) meta.textContent = heatRangeLabel(S.heatRange) + ' · 读取中…';
+    api('GET', '/api/monitor/heat?range=' + encodeURIComponent(S.heatRange)).then(function (r) {
+      if (seq !== S.heatSeq) return;          // 已切到别的范围：丢弃迟到的旧响应
+      S.heat = r;
+      paintHeat();
+    }).catch(function (e) {
+      if (seq !== S.heatSeq) return;
+      S.heat = null;
+      var el = $('#monHeat');
+      if (el) el.innerHTML = '<div class="mon-empty">读取失败：' + esc(e.message) + '</div>';
+      if (meta) meta.textContent = heatRangeLabel(S.heatRange);
+    });
+  }
+
+  function heatChannelChips(groups) {
+    var host = $('#monHeatChan');
+    if (!host) return;
+    var list = (groups || []).map(function (g) {
+      return { id: String(g.channel), label: g.label || ('通道 ' + g.channel) };
+    });
+    // 当前选中的通道在新区间里没了（通道被删/停用）就回到「全部通道」
+    if (S.heatChannel !== 'all' && !list.some(function (c) { return c.id === S.heatChannel; })) S.heatChannel = 'all';
+    host.innerHTML = '<button type="button" data-hchan="all"' + (S.heatChannel === 'all' ? ' class="active"' : '') + '>全部通道</button>' +
+      list.map(function (c) {
+        return '<button type="button" data-hchan="' + esc(c.id) + '"' +
+          (S.heatChannel === c.id ? ' class="active"' : '') + '>' + esc(c.label) + '</button>';
+      }).join('');
+  }
+
+  function paintHeat() {
+    var r = S.heat;
+    var host = $('#monHeat');
+    if (!host || !r) return;
+    var rows = r.rows || [];
+    var cols = r.cols || [];
+    var meta = $('#monHeatMeta');
+    if (meta) {
+      meta.textContent = (r.range_label || heatRangeLabel(r.range)) + '：' +
+        String(r.start_str || '').slice(5, 16) + ' → ' + String(r.end_str || '').slice(5, 16) +
+        '（' + rows.length + ' 天 × 24 小时）';
+    }
+    heatChannelChips(r.channels || []);
+    if (!rows.length || !cols.length) { host.innerHTML = '<div class="mon-empty">没有数据</div>'; return; }
+    // 行标签与 cells 同一份 rows 下标；今天打 *（这一行还没到的小时是空值）
+    var tk = todayKey();
+    var labels = rows.map(function (x) {
+      var s = (x && x.label) || String(x || '');
+      return x && x.date === tk ? s + '＊' : s;
+    });
+    var rowH = rows.length <= 8 ? 26 : (rows.length <= 15 ? 22 : 18);
+    var groups = (r.channels || []).filter(function (g) {
+      return S.heatChannel === 'all' || String(g.channel) === S.heatChannel;
+    });
     var h = '<div class="mon-legend">' +
       '<span><i style="background:var(--heat-0)"></i>无录像</span>' +
       '<span><i style="background:var(--heat-2)"></i>一半</span>' +
-      '<span><i style="background:var(--heat-5)"></i>整小时</span></div>';
-    if (groups.length && S.chartMode === 'channel') {
-      h += '<div class="mon-heatgrps' + (chartStack(ov) ? ' stack' : '') + '">';
-      groups.forEach(function (g) {
-        var avg = cellsAvg(g.cells);
-        var sub = avg == null ? '' : '平均 ' + Math.round(avg * 100) + '%';
-        h += '<div class="mon-heatgrp">' + heatBlock(rows, cols, g.cells || [], g.label || g.channel, sub, rowH) + '</div>';
-      });
-      return h + '</div>';
-    }
-    return h + heatBlock(rows, cols, cells, '', '', rowH);
+      '<span><i style="background:var(--heat-5)"></i>整小时</span>' +
+      '<span class="mon-sub">＊ 今天（未到时段留白）</span></div>';
+    if (!groups.length) { host.innerHTML = h + '<div class="mon-empty">没有启用的通道</div>'; return; }
+    // 30 天（行多）单列铺满，7 天可并排多个通道
+    h += '<div class="mon-heatgrps' + (rows.length > 7 ? ' stack' : '') + '">';
+    groups.forEach(function (g) {
+      var avg = cellsAvg(g.cells);
+      var sub = avg == null ? '' : '平均 ' + Math.round(avg * 100) + '%';
+      h += '<div class="mon-heatgrp">' +
+        heatBlock(labels, cols, g.cells || [], g.label || ('通道 ' + g.channel), sub, rowH) + '</div>';
+    });
+    host.innerHTML = h + '</div>';
   }
 
   function chanBars(list) {

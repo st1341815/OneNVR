@@ -143,11 +143,16 @@ function channelStats(ch, recs, from, to, floorMs) {
  */
 function computeOverview(opts) {
   const now = opts.now == null ? Date.now() : opts.now;
+  // 【2.1.8】range 必须显式往下传：只给 from/to 不给 range 时，旧代码一律按 today 算
+  // → singleDay 恒为 true → 近 7 天/近 30 天的热力图被当成「单日」压成 channel×小时
+  // （列数 = 146 / 698，小时标签 00..23 反复循环），纵轴日期轴完全错位。
   const b = rangeBounds(opts.range, now);
   const from = opts.from != null ? opts.from : b.from;
   const to = opts.to != null ? opts.to : b.to;
   const span = Math.max(0, to - from);
-  const singleDay = b.range === 'today' || b.range === 'yesterday';
+  const singleDay = opts.range
+    ? (b.range === 'today' || b.range === 'yesterday')
+    : span <= 26 * HOUR;   // 没给 range 的调用方按窗口长度兜底判单日
   const RANGE_LABEL = { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天' };
   const channels = (opts.channels || []).slice().sort((a, c) => (a.idx || 0) - (c.idx || 0));
   const byCh = new Map();

@@ -125,6 +125,66 @@ test('stats: 断流清单（48h 滚动窗，分档 + 整窗无录像）', () => 
   assert.strictEqual(r.missing[0].idx, 3);
 });
 
+test('stats: 录像覆盖热力图（多日 = 天×24 时，旧→新，未到时段 null，7d/30d 对齐）', () => {
+  // 历史录像（都早于昨天，不影响后面的日报用例）：
+  // ch1: 6 天前 05:00–06:00（1h）、3 天前 01:00–03:00（2h）
+  // ch2: 2 天前 00:00–00:30（半小时）
+  addRec(1, 'heat-ch1-6d.mp4', D0 - 6 * 86400000 + 5 * H, D0 - 6 * 86400000 + 6 * H);
+  addRec(1, 'heat-ch1-3d.mp4', D0 - 3 * 86400000 + 1 * H, D0 - 3 * 86400000 + 3 * H);
+  addRec(2, 'heat-ch2-2d.mp4', D0 - 2 * 86400000, D0 - 2 * 86400000 + 30 * MIN);
+
+  const recs = db.get().all('SELECT channel_id,start_ts,end_ts,size FROM recordings WHERE deleted=0');
+  const chans = db.get().all('SELECT id,idx,name,enabled,record_mode FROM channels ORDER BY idx');
+  const h7 = stats.computeOverview({ range: '7d', channels: chans, recordings: recs, now: NOW }).heat;
+  assert.strictEqual(h7.kind, 'day');
+  assert.deepStrictEqual(h7.cols, Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0')));
+  assert.deepStrictEqual(h7.rows, [6, 5, 4, 3, 2, 1, 0].map((k) => stats.dayKey(D0 - k * 86400000).slice(5)));
+  assert.strictEqual(h7.by_channel.length, 3, '停用通道不进热力图，启用但从未录像的照算 0');
+  const g1 = h7.by_channel[0];
+  const g2 = h7.by_channel[1];
+  const g3 = h7.by_channel[2];
+  assert.strictEqual(g1.channel, '1');
+  assert.strictEqual(g1.cells.length, 7);
+  assert.strictEqual(g1.cells[0].length, 24);
+  assert.strictEqual(g1.cells[0][5], 1, '整小时在录 = 1');
+  assert.strictEqual(g1.cells[0][6], 0, '紧邻的下一小时 = 0，不越界');
+  assert.strictEqual(g1.cells[3][1], 1);
+  assert.strictEqual(g1.cells[3][2], 1);
+  assert.strictEqual(g1.cells[3][3], 0);
+  assert.strictEqual(g2.cells[4][0], 0.5, '半小时 → 0.5');
+  assert.strictEqual(g2.cells[4][1], 0);
+  assert.strictEqual(g3.label, '从未录像');
+  assert.strictEqual(g3.cells[0][5], 0, '无录像 = 0，不是 null');
+  // 今天（最后一行）：已过的小时有值，未到的小时 null（不是 0）
+  assert.strictEqual(typeof g1.cells[6][0], 'number');
+  assert.strictEqual(g1.cells[6][11] === null, false);
+  assert.strictEqual(g1.cells[6][12], null);
+  assert.strictEqual(g1.cells[6][23], null);
+  // 汇总 cells[日][时] = 各通道平均（null 不参与）
+  assert.strictEqual(h7.cells.length, 7);
+  assert.strictEqual(h7.cells[3][1], 0.333);
+  assert.strictEqual(h7.cells[0][5], 0.333);
+  assert.strictEqual(h7.cells[0][23], 0);
+  assert.strictEqual(h7.cells[6][12], null);
+
+  // 30 天：同一批日期必须逐格等于 7 天的结果（下标 29-6=23 起对齐）
+  const h30 = stats.computeOverview({ range: '30d', channels: chans, recordings: recs, now: NOW }).heat;
+  assert.strictEqual(h30.rows.length, 30);
+  assert.strictEqual(h30.by_channel[0].cells.length, 30);
+  assert.strictEqual(h30.rows[0], stats.dayKey(D0 - 29 * 86400000).slice(5));
+  for (const g of [0, 1, 2]) assert.deepStrictEqual(h30.by_channel[g].cells.slice(23), h7.by_channel[g].cells);
+  assert.deepStrictEqual(h30.cells.slice(23), h7.cells);
+
+  // 单日仍走 channel×小时；不给 range 时按窗口长度兜底，7 天窗口不能再被压成单日
+  const y = stats.computeOverview({ range: 'yesterday', channels: chans, recordings: recs, now: NOW }).heat;
+  assert.strictEqual(y.kind, 'channel');
+  assert.ok(y.cols.length <= 24 && y.rows.length === 3, '单日热力图 = 通道 × 小时');
+  const nob = stats.computeOverview({ from: D0 - 6 * 86400000, to: NOW, channels: chans, recordings: recs, now: NOW }).heat;
+  assert.strictEqual(nob.kind, 'day');
+  assert.strictEqual(nob.cols.length, 24);
+  assert.strictEqual(nob.rows.length, 7);
+});
+
 test('stats: 分档边界（左开右闭）', () => {
   assert.strictEqual(stats.bucketOf(10 * MIN), 'le10');
   assert.strictEqual(stats.bucketOf(10 * MIN + 1), 'b10_30');
