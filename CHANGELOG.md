@@ -2,6 +2,29 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.14 — 告警通知页新增「录像日报」自定义模块（推送时间 + 推送内容可勾选）
+
+- **配置 → 告警通知** 里新增一块 **「录像日报」** 卡片（配置仍存在 `monitor.cfg.daily`，与录像巡检页的日报开关是同一份事实）：
+  - 启用开关 `daily.enabled`；
+  - **推送时间** `daily.time`：`<input type="time">` 原生小时 / 分钟选择（每天按本地时区到点后的第一轮巡检发出，当天只发一次，发失败下一轮重试）；
+  - **推送内容** `daily.items`：5 项可多选（至少一项）——
+    `summary` 总体概览（通道数 / 平均在线率 / 录像文件数 / 平均在线与闲置 / 最长连续与最长断流）、
+    `channels` 各通道明细（每通道在线时长、在线率、文件数、最长断流）、
+    `abnormal` 异常通道（在线率 < 98% 或最长断流 ≥ 断流阈值 `thresholdMin`）、
+    `missing` 无录像通道（昨天一个文件都没有的启用通道）、
+    `storage` 存储余量（录像盘剩余 / 总量 / 已用 % + 按近 7 天用量估算还能录几天）。
+  - 按钮：**预览日报**（`POST /api/monitor/report/preview`，按当前勾选临时生成、不推送不改状态）、
+    **立即推送昨天的日报**（先存设置再推）、**保存日报设置**。
+  - 顶部「保存并应用」也会顺带保存日报设置（日报不合法只提示，不拦通道保存）。
+- 后端 `sys/monitor.js`：
+  - `DEFAULTS.daily` 增 `items`（默认 5 项全选）；`readConfig()` 对老配置（没有 items / 非法 / 空）回落到默认全选，不把「没配过」当成「一项不推」；
+  - 新增 `DAILY_ITEMS` 白名单 + `normalizeDailyItems()`（白名单过滤、去重、按固定顺序排）；
+  - `validate()`：`daily.items` 不是数组 / 空数组 → 400 报错（`日报内容至少选一项`）；不传 items 则保持原选择（录像巡检页只发 enabled/time，不会把内容清空）；
+  - `buildDailyReport(now, { items, videoDir })` 按选中项拼文本（`统计日期` 恒在第一行），返回 `items`；`storage` 项用 `fnos.statfsOf(videoDir)` + 近 7 天录像字节量估算（无录像时不给天数）；`runDaily` 把 `deps.cfg.videoDir` 透传进来；
+  - `toPublic()` 带 `dailyItems`（key / label / desc），前端勾选项标签与后端同一份定义（带前端兜底表）。
+- API：新增 `POST /api/monitor/report/preview`（admin / operator；body.items 可选，临时覆盖内容项）。
+- 自检 28 → 29 项：`monitor: 录像日报内容项`（校验：非数组 / 空数组拒绝、白名单 + 去重 + 排序；只选 summary 时不出通道行也不出异常/无录像/存储；异常 + 无录像 + 存储 三项的正确文本；不传 items 用配置；老配置默认 5 项）。
+
 ## 2.1.13 — 配置备份：恢复不再丢 v2/v4 通道字段 + 凭据密钥随备份 + 保护备份水位
 
 核对「配置备份到底备了哪些配置」时查出 4 处并修掉：

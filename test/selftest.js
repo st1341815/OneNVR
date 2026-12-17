@@ -505,6 +505,47 @@ test('monitor: 每日日报（昨天统计 + 到期判断 + 手动发）', async
   await new Promise((res) => cap.srv.close(res));
 });
 
+test('monitor: 录像日报内容项（daily.items 按选择生成 + 校验）', () => {
+  // 非法 / 空选择被拒
+  assert.strictEqual(monitor.validate({ daily: { items: 'summary' } }).ok, false);
+  assert.strictEqual(monitor.validate({ daily: { items: [] } }).ok, false);
+  // 白名单过滤 + 去重 + 按固定顺序排
+  const ok = monitor.validate({ daily: { enabled: true, time: '09:30', items: ['storage', 'summary', 'summary', '不存在的项'] } });
+  assert.ok(ok.ok, JSON.stringify(ok.errors));
+  assert.deepStrictEqual(monitor.readConfig().daily.items, ['summary', 'storage']);
+
+  // 只选 summary：有汇总，没有通道行 / 异常 / 无录像 / 存储
+  const a = monitor.buildDailyReport(NOW, { items: ['summary'] });
+  assert.ok(a.text.includes('通道数：3'));
+  assert.ok(!a.text.includes('ch01 大门'));
+  assert.ok(!a.text.includes('异常通道'));
+  assert.ok(!a.text.includes('无录像通道'));
+  assert.ok(!a.text.includes('存储余量'));
+  assert.deepStrictEqual(a.items, ['summary']);
+
+  // 异常 + 无录像 + 存储（不给 summary 就一条汇总行都不出）
+  const b = monitor.buildDailyReport(NOW, { items: ['abnormal', 'missing', 'storage'], videoDir: tmp });
+  assert.ok(!b.text.includes('通道数：3'));
+  assert.ok(/异常通道（\d 个）：/.test(b.text));
+  assert.ok(b.text.includes('ch02 院子'));           // 在线率 3/24 → 异常
+  assert.ok(b.text.includes('ch03 从未录像'));
+  assert.ok(b.text.includes('无录像通道（1 个）：ch03 从未录像'));
+  assert.ok(b.text.includes('存储余量：剩余'));
+
+  // 不传 items → 用配置里存的（上一步是 summary + storage）
+  const c = monitor.buildDailyReport(NOW);
+  assert.deepStrictEqual(c.items, ['summary', 'storage']);
+  assert.ok(c.text.includes('通道数：3') && !c.text.includes('ch01 大门'));
+
+  // 老配置（daily 里没有 items）→ 默认 5 项全选
+  setSetting('monitor.cfg', Object.assign(monitor.readConfig(), { daily: { enabled: true, time: '08:00' } }));
+  assert.strictEqual(monitor.readConfig().daily.items.length, 5);
+  assert.ok(monitor.buildDailyReport(NOW).text.includes('ch01 大门'));
+
+  // 还原成默认，别影响后面的用例
+  monitor.validate({ daily: { enabled: true, time: '08:00', items: monitor.DAILY_ITEM_KEYS } });
+});
+
 /* ---------------------------------------------------------------- 6. 备份 */
 
 test('tar: 打包 / 解包往返', () => {

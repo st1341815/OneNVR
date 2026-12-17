@@ -8,6 +8,7 @@
  *   GET  /api/monitor/config  ·  PUT /api/monitor/config       监控阈值 / 巡检 / 日报 / 源端巡检
  *   POST /api/monitor/scan                                     立即巡检（只出结果，不动告警状态机）
  *   POST /api/monitor/report                                   立即推送昨天的录像日报
+ *   POST /api/monitor/report/preview                            预览昨天的录像日报（不推送；body.items 可临时指定内容）
  *   GET  /api/monitor/notify  ·  PUT /api/monitor/notify       多通道推送配置（钉钉/企微/飞书/邮件/通用）
  *   POST /api/monitor/notify/test                              发测试消息（可只测某一条通道）
  *   POST /api/monitor/upstream/check                           立即探测源端（自身或外部 EasyNVR）
@@ -170,7 +171,8 @@ function routes(app, deps) {
     audit(ctx, me, 'monitor-config', 'monitor.cfg', JSON.stringify({
       thresholdMin: r.values.thresholdMin, daily: r.values.daily, upstream: r.values.upstream,
     }).slice(0, 280));
-    log.info('监控配置已更新：阈值 ' + r.values.thresholdMin + ' 分钟，日报 ' + (r.values.daily.enabled ? r.values.daily.time : '关'));
+    log.info('监控配置已更新：阈值 ' + r.values.thresholdMin + ' 分钟，日报 ' +
+      (r.values.daily.enabled ? r.values.daily.time + '（内容 ' + (r.values.daily.items || []).length + ' 项）' : '关'));
     return monitor.toPublic();
   });
 
@@ -179,6 +181,17 @@ function routes(app, deps) {
     // 手动巡检只出结果，不动告警状态机（否则后台下一轮会以为「已经通知过」）
     const r = await monitor.scan(deps, { manual: true });
     return r;
+  });
+
+  app.post('/api/monitor/report/preview', (ctx) => {
+    requireRole(ctx, ['admin', 'operator']);
+    const b = ctx.body || {};
+    const items = Array.isArray(b.items) ? b.items : undefined;
+    const rep = monitor.buildDailyReport(Date.now(), {
+      items,
+      videoDir: deps.cfg && deps.cfg.videoDir,
+    });
+    return { ok: true, date: rep.date, title: rep.title, text: rep.text, items: rep.items };
   });
 
   app.post('/api/monitor/report', async (ctx) => {

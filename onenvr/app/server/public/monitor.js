@@ -758,8 +758,12 @@
     if (!host) return;
     if (!isAdmin()) { host.innerHTML = notice('告警通知', '仅管理员可以查看与修改推送通道'); return; }
     host.innerHTML = loading('告警通知');
-    api('GET', '/api/monitor/notify').then(function (n) {
-      S.notify = n;
+    Promise.all([
+      api('GET', '/api/monitor/notify'),
+      api('GET', '/api/monitor/config'),
+    ]).then(function (res) {
+      S.notify = res[0];
+      S.cfg = res[1];
       paintAlertPanel();
     }).catch(function (e) {
       host.innerHTML = notice('告警通知', '读取失败：' + e.message);
@@ -790,7 +794,10 @@
         '</div></div></div>') +
       '<div class="mon-sub" style="margin:14px 0 6px">推送通道 <span class="mon-sub">钉钉（含加签）/ 飞书 / 企业微信 / 邮件 SMTP / 通用 Webhook，可多条并存</span></div>' +
       '<div id="nfChList"></div>' +
+      dailyCardHtml() +
       '<div class="cfg-foot"><span class="hint" id="nfOut"></span></div>';
+
+    paintDailyCard();
 
     paintChannelRows();
     // 时间选择框旁「清空」按钮：重置为留空 = 不启用（<input type="time"> 空值合法）
@@ -810,7 +817,10 @@
     });
     $('#nfSave').addEventListener('click', function () {
       readChannelRows();
-      saveChannels().catch(function (e) { toast('保存失败：' + e.message, true); });
+      saveChannels().then(function () {
+        // 「保存并应用」顺带存日报设置；日报不合法不该拦住通道保存
+        return saveDaily(true).catch(function (e) { toast('通道已保存，但录像日报未保存：' + e.message, true); });
+      }).catch(function (e) { toast('保存失败：' + e.message, true); });
     });
     $('#nfTest').addEventListener('click', function () {
       readChannelRows();
@@ -950,6 +960,102 @@
       S.notify = r;
       toast('推送设置已保存（' + (r.channels || []).length + ' 条通道）');
       paintChannelRows();
+    });
+  }
+
+  /* ---------- 3.3b 录像日报（告警通知页里的自定义模块；配置存 monitor.cfg.daily） ---------- */
+  var DAILY_ITEMS_FALLBACK = [
+    ['summary', '总体概览', '通道数、平均在线率、录像文件数、平均在线 / 闲置、最长连续 / 最长断流'],
+    ['channels', '各通道明细', '每个通道一行：在线时长、在线率、文件数、最长断流'],
+    ['abnormal', '异常通道', '在线率低于 98% 或最长断流超过断流阈值的通道'],
+    ['missing', '无录像通道', '昨天一个录像文件都没有的启用通道'],
+    ['storage', '存储余量', '录像盘剩余空间 / 按近 7 天用量估算还能录几天'],
+  ];
+  function dailyMeta() {
+    var list = (S.cfg && S.cfg.dailyItems) || [];
+    if (list.length) return list;
+    return DAILY_ITEMS_FALLBACK.map(function (x) { return { key: x[0], label: x[1], desc: x[2] }; });
+  }
+  function dailyCfg() {
+    var d = ((S.cfg && S.cfg.config) || {}).daily || {};
+    return { enabled: d.enabled !== false, time: d.time || '08:00', items: Array.isArray(d.items) ? d.items : [] };
+  }
+  function dailyCardHtml() {
+    var dq = dailyCfg();
+    var picked = {};
+    (dq.items.length ? dq.items : dailyMeta().map(function (m) { return m.key; })).forEach(function (k) { picked[k] = 1; });
+    return card('录像日报',
+      '<p class="cf-note-line" style="margin-bottom:8px">每天到点把昨天的录像统计推到通道；由后台巡检触发（约 20 秒内）。' +
+      '发出的前提是上面「推送哪些事件」里勾着「录像日报」。</p>' +
+      '<div class="mon-form">' +
+      fieldToggle('nfDailyOn', '启用录像日报', dq.enabled) +
+      '<div class="mon-field"><label for="nfDailyTime">推送时间（每天，HH:MM）</label>' +
+      '<div class="mon-timepick"><input type="time" id="nfDailyTime" value="' + esc(dq.time) + '" step="60"></div>' +
+      '<span class="hint">到点后的第一轮巡检发出；当天只发一次，发失败下一轮重试</span></div>' +
+      '</div>' +
+      '<div class="mon-form" style="margin-top:10px"><div class="mon-field"><label>推送内容（可多选，至少一项）</label>' +
+      '<div class="mon-actions" id="nfDailyItems" style="margin-top:0">' +
+      dailyMeta().map(function (m) {
+        return '<label class="mon-sub" title="' + esc(m.desc) + '" style="display:inline-flex;gap:4px;align-items:center;white-space:nowrap">' +
+          '<input type="checkbox" data-ditem="' + esc(m.key) + '"' + (picked[m.key] ? ' checked' : '') + '>' + esc(m.label) + '</label>';
+      }).join('') +
+      '</div></div></div>' +
+      '<div class="mon-actions" style="margin-top:10px">' +
+      '<button class="mon-btn" id="nfDailyPrev" type="button">预览日报</button>' +
+      '<button class="mon-btn" id="nfDailySend" type="button">立即推送昨天的日报</button>' +
+      '<button class="mon-btn primary" id="nfDailySave" type="button">保存日报设置</button>' +
+      '<span class="hint" id="nfDailyOut"></span>' +
+      '</div>' +
+      '<pre id="nfDailyPre" class="mon-daily-pre" style="display:none"></pre>');
+  }
+  function readDaily() {
+    var items = $$('#nfDailyItems input[data-ditem]').filter(function (el) { return el.checked; })
+      .map(function (el) { return el.dataset.ditem; });
+    return {
+      enabled: !!($('#nfDailyOn') && $('#nfDailyOn').checked),
+      time: (($('#nfDailyTime') && $('#nfDailyTime').value) || '').trim().slice(0, 5),
+      items: items,
+    };
+  }
+  function saveDaily(silent) {
+    var d = readDaily();
+    if (!d.time) return Promise.reject(new Error('请先选好推送时间'));
+    if (!d.items.length) return Promise.reject(new Error('推送内容至少选一项'));
+    return api('PUT', '/api/monitor/config', { daily: d }).then(function (r) {
+      S.cfg = r;
+      if (!silent) toast('录像日报设置已保存（' + d.time + ' · ' + d.items.length + ' 项内容）');
+      return r;
+    });
+  }
+  function paintDailyCard() {
+    var save = $('#nfDailySave');
+    if (!save) return;
+    save.addEventListener('click', function () {
+      saveDaily(false).catch(function (e) {
+        if ($('#nfDailyOut')) $('#nfDailyOut').textContent = e.message;
+        toast('保存失败：' + e.message, true);
+      });
+    });
+    $('#nfDailyPrev').addEventListener('click', function () {
+      var d = readDaily();
+      if (!d.items.length) { toast('推送内容至少选一项', true); return; }
+      var pre = $('#nfDailyPre');
+      pre.style.display = 'block';
+      pre.textContent = '读取中…';
+      api('POST', '/api/monitor/report/preview', { items: d.items }).then(function (r) {
+        pre.textContent = r.title + '\n\n' + r.text;
+        $('#nfDailyOut').textContent = '预览 ' + r.date + '（未推送）';
+      }).catch(function (e) {
+        pre.style.display = 'none';
+        toast('预览失败：' + e.message, true);
+      });
+    });
+    $('#nfDailySend').addEventListener('click', function () {
+      saveDaily(true).then(function () { return api('POST', '/api/monitor/report', {}); }).then(function (r) {
+        var sent = (r.push && r.push.sent) || 0;
+        $('#nfDailyOut').textContent = '日报 ' + r.date + '：' + (sent ? '已发出 ' + sent + ' 条' : '未发出（' + ((r.push && r.push.skipped) || '无启用通道') + '）');
+        toast(sent ? ('日报已发出 ' + sent + ' 条') : '日报未发出', !sent);
+      }).catch(function (e) { toast('推送失败：' + e.message, true); });
     });
   }
 
