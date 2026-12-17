@@ -477,6 +477,36 @@ test('backup: 生成 / 列表 / 读取 / 删除（文件名防穿越）', () => 
   assert.ok(!backup.list(cfg).some((x) => x.name === b.name));
 });
 
+/* ---------------------------------------------------------------- 回放列表冷却 */
+
+test('playback: MediaMTX 录像列表超时后冷却（不每次卡 4 秒）', async () => {
+  const mt = require('../onenvr/app/server/src/media/mediamtx');
+  const playback = require('../onenvr/app/server/src/api/playback');
+  const orig = mt.listRecordings;
+  const realNow = Date.now;
+  let calls = 0;
+  let shift = 0;
+  // 模拟大录像目录：接口超时，listRecordings 内部 catch 后返回 null
+  mt.listRecordings = async () => { calls++; return null; };
+  Date.now = () => realNow() + shift;
+  try {
+    const cfg = { videoDir: path.join(tmp, 'video'), record: { segmentMinutes: 5 } };
+    await playback.loadSegments(cfg, 'ch01');
+    assert.strictEqual(calls, 1);
+
+    shift += 30000;   // 过了 20 秒段列表缓存（但还在 5 分钟冷却里）
+    await playback.loadSegments(cfg, 'ch01');
+    assert.strictEqual(calls, 1, '冷却期内不再请求引擎');
+
+    shift += 5 * 60 * 1000;   // 冷却结束
+    await playback.loadSegments(cfg, 'ch01');
+    assert.strictEqual(calls, 2, '冷却结束允许再试');
+  } finally {
+    Date.now = realNow;
+    mt.listRecordings = orig;
+  }
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {

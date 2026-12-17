@@ -842,9 +842,9 @@ async function listConfigPaths(cfg) {
   }
 }
 
-async function listRecordings(cfg, name) {
+async function listRecordings(cfg, name, timeoutMs) {
   try {
-    const r = await apiRequest(cfg, 'GET', '/v3/recordings/list?path=' + encodeURIComponent(name) + '&itemsPerPage=500');
+    const r = await apiRequest(cfg, 'GET', '/v3/recordings/list?path=' + encodeURIComponent(name) + '&itemsPerPage=500', null, timeoutMs || 4000);
     return (r && r.items) || [];
   } catch (_) {
     return null;

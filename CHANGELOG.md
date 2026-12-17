@@ -2,6 +2,24 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.5 — 旧 EasyNVR 录像迁移脚本 + 回放列表接口失败冷却
+
+- `tools/migrate-easynvr-recordings.py` **新增**：把旧 EasyNVR 的录像目录 / 文件名原地改名成
+  现行布局（`<chNN>/<YYYYMMDD>/` → `<chNN>/<YYYY-MM-DD>/`，
+  `<YYYYMMDDHHMMSS>-<durMs>.mp4` → `<YYYY-MM-DD_HH-MM-SS-ffffff>_+0800.mp4`）。
+  只做 rename（同盘 O(1)），不复制不转码；同名秒用 `-ffffff` 递增防重名；
+  `YYYYMMDD_event/` 事件抓拍目录保持原样；输出 old→new 的 TSV 映射可人工核对 / 回滚；
+  `--dry-run` 只打印不落盘；结尾核对属主（nvr 918:912）。
+- `api/playback.js` **修复**：`loadSegments` 每次缓存过期（20 秒）都会调
+  MediaMTX `/v3/recordings/list`，而该接口要全扫录像目录，录像攒到几万段后单次响应
+  > 60 秒，4 秒超时每次打满 → 每次冷刷新白等 4 秒（`/api/playback/calendar` 实测 4.5s）。
+  新增 `mtxRawList`：超时 / 失败后冷却 5 分钟直接跳过（回放走本地索引虚拟流，
+  不依赖引擎），并把这次请求的超时收到 2.5 秒。本地文件 + 相邻段端点/学到码率仍能
+  兜底时长，不影响回放与时间轴。
+- `media/mediamtx.js`：`listRecordings(cfg, name, timeoutMs)` 新增可选超时参数（默认仍是 4 秒）。
+- `segmentDuration` 一并走同一个冷却入口，避免裁剪时再踩一次 4 秒超时。
+- `test/selftest.js` 增第 20 项：录像列表超时后冷却期内不重复请求的回归（selftest 19 → 20 项）。
+
 ## 2.1.4 — 复刻 ERM「备份」页 + 「概览」升「统计」
 
 **两块改动**：① 顶栏「概况」更名「统计」，把 erm「概览」的页面结构与交互整套复刻进来并与

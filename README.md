@@ -3,7 +3,7 @@
 自有内核的网络录像应用（Node.js，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR 录像监控（erm）」迁入的录像监控能力，单个进程、单个界面、单个 fpk。
 
-- 应用名：`onenvr`　版本：`2.1.4`（manifest）
+- 应用名：`onenvr`　版本：`2.1.5`（manifest）
 - 后端：`app/server/src`（纯 Node ≥ 22.5，无需 npm install）
 - 前端：`app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`app/server/media/{ffmpeg,mediamtx}`（**不入库**，见下）
@@ -31,7 +31,7 @@ onenvr/                 ← fnpack 打包源目录（app/ 里的东西会落到 
     sys/backup-json.js  单 JSON 备份（定时 / 列表 / 恢复 pre-restore / 删除 / 导出 / 导入 / S3 落点）
     util/s3.js          零依赖 S3 客户端（AWS SigV4：Head/Put/Get/List/Delete）
   app/server/public/    前端；monitor.js + monitor.css 负责「统计」「日志」两页与配置页的巡检/推送/备份面板，其余仍在 app.js
-test/selftest.js        node --test 自检（19 项）
+test/selftest.js        node --test 自检（20 项）
 build.sh                一键构建 .fpk
 ```
 
@@ -94,15 +94,36 @@ sudo appcenter-cli install-fpk dist/onenvr.fpk --volume-id 1 --yes
   属保护名单不回退。
 - 日志接口按**记录倒序**返回（行首时间戳切块 → 反转块序、块内顺序保持），老接口 `order=asc` 仍可取原文。
 
+## 旧 EasyNVR 录像迁移
+
+OneNVR 认现行布局 `<videoDir>/<chNN>/<YYYY-MM-DD>/<YYYY-MM-DD_HH-MM-SS-ffffff>_+0800.mp4`；
+旧 EasyNVR 是 `<videoDir>/<chNN>/<YYYYMMDD>/<YYYYMMDDHHMMSS>-<durationMs>.mp4`。
+`tools/migrate-easynvr-recordings.py` 原地改名（同一文件系统 rename，O(1)，不复制不转码）：
+
+```bash
+python3 tools/migrate-easynvr-recordings.py \
+  --video-dir /vol3/1000/NVR/OneNVR \
+  --log easynvr-rename-map.tsv \
+  [--dry-run]        # 先看清单，不落盘
+```
+
+- 目录 `YYYYMMDD/` → `YYYY-MM-DD/`；同日已存在时逐个文件并入，不覆盖。
+- 文件名 `YYYYMMDDHHMMSS-<ms>.mp4` → `YYYY-MM-DD_HH-MM-SS-<ffffff>_+0800.mp4`
+  （同秒多段依次 `000000`、`000001`…，起始时刻按秒解析）。
+- `YYYYMMDD_event/`（事件抓拍 jpg）保持原样，OneNVR 不展示抓拍。
+- 输出 `old\tnew` 的 TSV 映射，可按它反向 rename 回滚。
+- 属主须为 `nvr`（918:912）且可读，脚本结尾会核对。
+
 ## 自测
 
 ```bash
 node --test --test-reporter=tap test/selftest.js
 ```
 
-覆盖 19 项：stats（区间合并 / rangeBounds 四档 / 今日 KPI / 断流清单 48h 滚动窗 / 分档边界左开右闭）、
+覆盖 20 项：stats（区间合并 / rangeBounds 四档 / 今日 KPI / 断流清单 48h 滚动窗 / 分档边界左开右闭）、
 notify（平台识别与请求体、旧单 Webhook 迁移为多通道、多通道推送与留空密钥保持）、
 smtp（RFC 2047 主题 + base64 正文、与假服务器走完 EHLO/AUTH/MAIL/RCPT/DATA/QUIT）、
 upstream（deadline 单独判、地址规整、状态机含「手动不动状态」）、
 monitor（配置校验、断流首推→沉默→重推→恢复、每日日报到期与手动发）、tar（往返）、
-backup（生成/列表/读取/删除，含文件名防穿越）、cleanup。
+backup（生成/列表/读取/删除，含文件名防穿越）、
+playback（MediaMTX 录像列表超时后的 5 分钟冷却）、cleanup。

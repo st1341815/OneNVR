@@ -174,6 +174,31 @@ function learnBps(mtxPath, segs) {
 }
 
 /**
+ * 【2.1.5】MediaMTX /v3/recordings/list 加失败冷却。
+ *
+ * 为什么：这个接口每次都把该 path 的录像目录整个扫一遍，录像累计到几万段后
+ * 单次响应要几十秒（实测 47k 段 > 60s）。apiRequest 原来的 4 秒超时每次都会打满，
+ * 于是缓存 20 秒一过期就有一次回放请求白等 4 秒（/calendar 实测 4.5s）。
+ * 而本地文件（scanDir）足以支撑回放：索引虚拟流不依赖引擎，只缺 raw 时间串与
+ * 引擎精确时长，用相邻段端点 / 学到码率兜底即可。所以超时/失败后冷却 5 分钟，
+ * 期间直接跳过这条请求。
+ */
+const mtxListCooldown = new Map();  // mtxPath -> 下次允许请求的时间戳
+const MTX_LIST_COOLDOWN_MS = 5 * 60 * 1000;
+const MTX_LIST_TIMEOUT_MS = 2500;
+
+async function mtxRawList(cfg, mtxPath) {
+  const until = mtxListCooldown.get(mtxPath) || 0;
+  if (Date.now() < until) return [];
+  const raw = await mt.listRecordings(cfg, mtxPath, MTX_LIST_TIMEOUT_MS);
+  if (raw === null) {
+    mtxListCooldown.set(mtxPath, Date.now() + MTX_LIST_COOLDOWN_MS);
+    return [];
+  }
+  return raw;
+}
+
+/**
  * 录像段来源：磁盘文件是真相，MediaMTX 的列表用于补「取流用的原始时间串」。
  * 这样即使引擎重启、索引丢失，只要文件还在就能回放。
  */
@@ -184,7 +209,7 @@ async function loadSegments(cfg, mtxPath) {
   const local = await scanDir(cfg, mtxPath);
   // 先用相邻段端点/已知码率把估算时长换成实测值，再由引擎索引校正（引擎是权威）
   refineByNeighbor(cfg, local, knownBps(mtxPath));
-  const mtxRaw = await mt.listRecordings(cfg, mtxPath);
+  const mtxRaw = await mtxRawList(cfg, mtxPath);
   const mtxItems = normalizeMtx(mtxRaw);
 
   let items;
@@ -771,7 +796,7 @@ function ffmpegCut(bin, locals, clipStart, clipSec, outPath, tmpDir) {
 /** 查某个起始时间对应的分段时长（秒）；查不到按段长兜底 */
 async function segmentDuration(cfg, mtxPath, start) {
   try {
-    const list = await mt.listRecordings(cfg, mtxPath);
+    const list = await mtxRawList(cfg, mtxPath);
     for (const item of list || []) {
       const segs = (item && item.segments) || [];
       for (const s of segs) {
