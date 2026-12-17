@@ -1,0 +1,95 @@
+/* ==========================================================================
+   说明文字「?」图标（.q-tip）与其悬停浮层（#helpTip）
+   --------------------------------------------------------------------------
+   设置页、回放页里标了 .q-tip 的说明文字被收成圆形问号图标：文字仍留在 DOM，
+   仅用 font-size:0 从视觉上收起，由 app.js 的 initHelpTip() 通过事件委托读取
+   textContent 显示到浮层。动态插入/更新的说明同样自动生效。
+
+   命中范围严格收窄为显式标了 .q-tip 的元素（选择器须与 app.js 的 HELP_Q_SEL
+   逐字一致，否则 hover 恢复可见的元素仍会弹 tooltip，或给块级段落误加 tabindex）。
+
+   未标 .q-tip 的解释性小字（span.tip / span.hint / p / div）一律按普通文本常显，
+   不做任何折叠——2.1.1 起取消了「简易 / 专业」模式切换，配置页恒为完整视图。
+   ========================================================================== */
+
+:is(#page-playback .q-tip, #page-config .q-tip){
+  position:relative; /* 供 ::after 扩命中区定位，视觉圆点仍是 16px */
+  display:inline-flex !important;flex:0 0 16px !important;
+  align-items:center;justify-content:center;align-self:center;
+  width:16px;height:16px;min-width:16px;max-width:16px;
+  margin:0 0 0 7px !important;padding:0 !important;
+  vertical-align:-3px;font-size:0 !important;line-height:1;letter-spacing:0 !important;
+  color:var(--txt-2);border:1px solid var(--line-2);border-radius:50%;
+  background:transparent;cursor:help;
+  transition:color .15s,border-color .15s,background .15s,transform .1s;
+}
+
+/* h4 标题后的 q-tip：按标题墨迹中线居中，不为表单行下沉 */
+#page-config .sys-block-inner h4 span.tip.q-tip{vertical-align:0}
+
+/* 透明命中区扩到 24×24（16+4×2），不改视觉圆点；伪元素事件归属宿主，
+   所以 JS 的 closest(HELP_Q_SEL) 仍命中问号本身。与 #helpTip::after 尖角不冲突。 */
+:is(#page-playback .q-tip, #page-config .q-tip)::after{
+  content:'';position:absolute;top:-4px;right:-4px;bottom:-4px;left:-4px;
+}
+/* 告警识别状态为空时不占 flex 行（cfg-v2.css 给 .form-grid .tip 设了 flex:0 0 100%），
+   有识别结果即自动恢复常显；静态指导语在独立 q-tip 上，不受影响。 */
+#page-config #alDetected:empty{display:none !important}
+:is(#page-playback .q-tip, #page-config .q-tip)::before{
+  content:'?';font-size:11px;font-weight:600;line-height:1;transform:translateY(1.5px);
+}
+:is(#page-playback .q-tip, #page-config .q-tip):hover{
+  color:#cfe4ff;border-color:rgba(47,143,245,.65);background:rgba(47,143,245,.14);
+}
+:is(#page-playback .q-tip, #page-config .q-tip):focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+:is(#page-playback .q-tip, #page-config .q-tip):active{
+  background:var(--accent);border-color:var(--accent);color:#fff;transform:scale(.94);
+}
+/* 触摸端不留 hover 残影，与 JS 的 noHover() 同判据 */
+@media (hover:none){
+  :is(#page-playback .q-tip, #page-config .q-tip):hover{
+    color:var(--txt-2);border-color:var(--line-2);background:transparent;
+  }
+}
+/* 回放页时间轴问号：pb-v2.css 在本文件之后加载，其 #page-playback .tl-note{opacity:.6}
+   会把问号压暗。用更高特异性 (1,2,0) 覆盖旧规则的 (1,1,0)，样式只动 opacity。 */
+#page-playback .tl-note.q-tip{opacity:1}
+/* ---------- 悬停提示浮层（JS 创建并 append 到 body，fixed 定位） ---------- */
+#helpTip{
+  position:fixed;z-index:300;display:none;max-width:min(300px, calc(100vw - 16px));
+  padding:10px 12px 11px 15px;
+  border:1px solid var(--line-2);border-radius:6px;
+  background:var(--panel-3);color:var(--txt-2);
+  box-shadow:0 6px 20px rgba(0,0,0,.5);
+  font-size:12px;line-height:1.7;white-space:normal;
+  /* 触摸端要能选中复制浮层里的命令文本，配套 JS 的 mouseenter 清延迟隐藏 */
+  pointer-events:auto;user-select:text;cursor:text;
+  animation:helpTipIn .14s ease-out;
+}
+@keyframes helpTipIn{
+  from{opacity:0;transform:translateY(3px) scale(.985)}
+  to{opacity:1;transform:none}
+}
+#helpTip::before{
+  content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;
+  border-radius:1px;background:var(--accent);opacity:.85;
+}
+#helpTip b{color:#fff;font-weight:600}
+#helpTip span{display:block;color:var(--txt-2);margin-top:3px}
+/* 方向尖角：哪侧贴近问号就在哪侧露出，side 由 JS 写入 dataset */
+#helpTip::after{
+  content:'';position:absolute;top:50%;width:8px;height:8px;
+  background:var(--panel-3);border:1px solid var(--line-2);
+  transform:translateY(-50%) rotate(45deg);
+}
+#helpTip[data-side="right"]::after{left:-5px;border-top:0;border-right:0}
+#helpTip[data-side="left"]::after{right:-5px;border-bottom:0;border-left:0}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width:820px){
+  /* 问号主规则带 display:inline-flex !important，会盖掉 styles.css 的
+     .tl-note{display:none}。此处特异性更高，窄屏真正隐藏时间轴上的问号。 */
+  html body #page-playback .tl-legend .tl-note.q-tip{display:none !important}
+}

@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="app-shell.css">
 <link rel="stylesheet" href="cfg-v2.css">
-<link rel="stylesheet" href="cfg-mode.css">
+<link rel="stylesheet" href="help-tip.css">
 <link rel="stylesheet" href="pb-v2.css">
 <link rel="stylesheet" href="mobile-portrait.css">
 <link rel="stylesheet" href="monitor.css">
@@ -413,13 +413,9 @@
   </section>
 
   <!-- ================= 配置 ================= -->
-  <section class="page mode-simple" id="page-config">
+  <section class="page" id="page-config">
     <aside class="side">
       <div class="side-head"><span>系统配置</span></div>
-      <div class="cfg-mode" id="cfgMode" role="group" aria-label="设置模式">
-        <button type="button" class="cm-btn active" data-mode="simple" aria-pressed="true">简易</button>
-        <button type="button" class="cm-btn" data-mode="pro" aria-pressed="false">专业</button>
-      </div>
       <div class="cfg-tree" id="cfgTree">
         <div class="cfg-grp">
           <div class="cfg-grp-h">设备</div>
@@ -436,7 +432,7 @@
             <li data-panel="alert"><svg viewBox="0 0 24 24"><use href="#ci-bell"/></svg>告警通知</li>
           </ul>
         </div>
-        <div class="cfg-grp adv-only">
+        <div class="cfg-grp">
           <div class="cfg-grp-h">监控与备份</div>
           <ul>
             <li data-panel="monitor"><svg viewBox="0 0 24 24"><use href="#ci-cog"/></svg>录像巡检</li>
@@ -444,7 +440,7 @@
             <li data-panel="backup"><svg viewBox="0 0 24 24"><use href="#ci-dir"/></svg>配置备份</li>
           </ul>
         </div>
-        <div class="cfg-grp adv-only">
+        <div class="cfg-grp">
           <div class="cfg-grp-h">高级设置</div>
           <ul>
             <li data-panel="network"><svg viewBox="0 0 24 24"><use href="#ci-net"/></svg>网络配置</li>
@@ -624,18 +620,18 @@
                 <label class="chk"><input type="radio" name="stFull" value="stop"> 停止录像并告警</label>
               </div>
 
-              <label class="adv-only">录像盘最大占用</label>
-              <div class="adv-only">
+              <label>录像盘最大占用</label>
+              <div>
                 <input type="number" id="stStorageMaxGB" min="0" max="1000000" step="1" style="width:96px"> GB<span class="tip q-tip">填 <b>0</b> = 不限制，用满整盘 85% 后循环覆盖。填数字则最多占这么多，超出就按上面「空间不足时」处理，剩下的留给飞牛和别的套件。</span>
                 <div class="st-quota muted" id="stQuotaUsed"></div>
               </div>
 
-              <label class="adv-only">单段录像时长</label>
-              <div class="adv-only"><select id="stSegment"></select>
+              <label>单段录像时长</label>
+              <div><select id="stSegment"></select>
                 </div>
 
-              <label class="adv-only">录像时区</label>
-              <div class="adv-only"><select id="stTimezone"></select>
+              <label>录像时区</label>
+              <div><select id="stTimezone"></select>
                 <span class="tip q-tip">录像文件里时间标记的时区，一般保持「跟随飞牛系统」即可</span></div>
             </div>
           </div>

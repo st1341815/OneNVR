@@ -45,7 +45,7 @@ body.cal-drawer-open{overflow:hidden}
   .toolbar,.pb-controls,.cfg-foot,.modal-foot,.side-foot,.timeline{
     padding-bottom:calc(8px + var(--sab));
   }
-  .tab,.layout,.ch-toggle,.cell-close,.tc-badge,.cm-btn,.tl-zbtn,.pb-snd,
+  .tab,.layout,.ch-toggle,.cell-close,.tc-badge,.tl-zbtn,.pb-snd,
   .pbh-fs,.cal-day,.mini-btn,.brush,.sch-cell,.modal-x,.dl-x,
   .row-act button,.tbl .act,.lnk-btn{
     min-height:36px;
@@ -94,7 +94,6 @@ body.cal-drawer-open{overflow:hidden}
   .cell-close{min-width:36px;min-height:36px;height:36px;line-height:34px;padding:0 8px}
   .tc-badge{min-height:36px;display:inline-flex;align-items:center;padding:0 10px;right:8px;top:40px}
   .layout{width:36px;height:36px;min-height:36px}
-  .cm-btn{height:36px;min-height:36px;flex:1 1 0;min-width:0}
   .tl-zbtn{height:36px;min-height:36px;min-width:36px;padding:0 8px}
   #page-playback .pb-snd{height:36px;min-height:36px;padding:0 10px}
   #page-playback .pbh-fs{width:36px;height:36px;min-height:36px}
@@ -347,12 +346,11 @@ body.cal-drawer-open{overflow:hidden}
   #page-events .row-act button{font-size:11px;width:100%;justify-content:center}
 
   /* ======================================================================
-     配置：两行侧栏 + 单列表单 + 吸底动作条 + 精简列
+     配置：单行侧栏（横向滚动）+ 单列表单 + 吸底动作条 + 精简列
      ====================================================================== */
   #page-config .side{
     flex-direction:column;flex:0 0 auto;height:auto;min-height:0;padding:0;
   }
-  #page-config .cfg-mode{height:36px;min-height:36px;margin:6px var(--gutter);padding:3px;gap:6px}
   #page-config .cfg-tree{
     display:flex;flex-direction:row;align-items:stretch;
     height:46px;flex:0 0 46px;min-width:0;overflow-x:auto;overflow-y:hidden;

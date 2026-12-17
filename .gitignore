@@ -13,3 +13,6 @@ __pycache__/
 *.pyc
 .DS_Store
 tmp/
+
+# 部署回滚用的本地备份（含用户数据，不入库）
+backups/

@@ -5466,60 +5466,15 @@
     else if (er.right > sr.right - 4) sc.scrollLeft += (er.right - sr.right + 4);
   }
 
-  /* ==================== 设置：简易 / 专业 模式 ====================
-   * 普通用户日常只动「通道 / 录像计划 / 录像状态 / 存储 / 告警」，
-   * 其余（网络 / 转码 / 用户 / 系统）与面板内高级字段收进专业模式。
-   * 默认简易；状态存 localStorage，刷新后保持。
-   */
-  var CFG_MODE_KEY = 'nvr.cfgMode';
-  function cfgModeIsPro() {
-    try { return localStorage.getItem(CFG_MODE_KEY) === 'pro'; } catch (e) { return false; }
-  }
-  function applyCfgMode() {
-    var pro = cfgModeIsPro();
-    var pg = $('#page-config');
-    if (pg) {
-      pg.classList.toggle('mode-pro', pro);
-      pg.classList.toggle('mode-simple', !pro);
-    }
-    $$('#cfgMode .cm-btn').forEach(function (b) {
-      b.classList.toggle('active', (b.dataset.mode === 'pro') === pro);
-      b.setAttribute('aria-pressed', String((b.dataset.mode === 'pro') === pro));
-    });
-  }
-  function setCfgMode(pro) {
-    hideHelpTip(true); // 先收起，避免浮层残留在马上 display:none 的锚点旁
-    try { localStorage.setItem(CFG_MODE_KEY, pro ? 'pro' : 'simple'); } catch (e) {}
-    applyCfgMode();
-    // 切回简易时，若当前停在高级面板，自动回到通道管理，避免空白页
-    if (!pro) {
-      var active = $('#cfgTree li.active');
-      if (active && active.closest('.adv-only')) {
-        var first = $('#cfgTree li[data-panel="channels"]');
-        if (first) first.click();
-      }
-    }
-  }
-  function initCfgMode() {
-    var bar = $('#cfgMode');
-    if (bar) {
-      $$('#cfgMode .cm-btn').forEach(function (b) {
-        b.addEventListener('click', function () { setCfgMode(b.dataset.mode === 'pro'); });
-      });
-    }
-    applyCfgMode();
-  }
-
-  /* ==================== 简易模式：问号图标的悬停提示 ====================
-     简易模式下，解释性小字被 CSS 收成圆形「?」图标（文字仍在 DOM，仅 font-size:0）。
+  /* ==================== 说明文字的问号图标：悬停提示 ====================
+     解释性小字带 .q-tip 的，被 CSS 收成圆形「?」图标（文字仍在 DOM，仅 font-size:0）。
      这里用事件委托把它的 textContent 显示到浮层。挂在 document 上，面板动态切换
      后新插入的说明也能命中，无需逐个绑定。浮层 append 到 body + fixed 定位，
      不受 .cfg-stage overflow 裁切；靠边时自动翻转，避免超出视口。 */
   // 触摸判据现取，不与 CSS 的 @media (hover:none) 打架；hybrid 设备接鼠标后实时变 hover:hover
   function noHover() { return !!(window.matchMedia && window.matchMedia('(hover:none)').matches); }
-  // 必须与 cfg-mode.css 的问号规则选择器逐字一致：只圈定行内、无 id 的 span。
-  // 带 id 的状态值、p/div 副标题与说明段落均已恢复可见，不再弹 tooltip。
-  var HELP_Q_SEL = ':is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip)';
+  // 必须与 help-tip.css 的问号规则选择器逐字一致：只圈定显式标了 .q-tip 的元素。
+  var HELP_Q_SEL = '#page-playback .q-tip, #page-config .q-tip';
   var helpTipEl = null, helpTipTarget = null, helpTipHideTimer = null;
   function ensureHelpTip() {
     if (helpTipEl) return helpTipEl;
@@ -5652,7 +5607,7 @@
       var nodes = root.querySelectorAll ? root.querySelectorAll(HELP_Q_SEL) : [];
       for (var i = 0; i < nodes.length; i++) markOne(nodes[i]);
     }
-    // 两个页面都可能有问号：配置页专业模式下的 .q-tip 与回放页的 .q-tip。
+    // 两个页面都可能有问号：配置页的 .q-tip 与回放页的 .q-tip。
     // 分根 observe 而非 document —— 弹窗节点挂在 body 下，不能纳入，守住范围边界。
     [ $('#page-config'), $('#page-playback') ].forEach(function (root) {
       if (!root) return;
@@ -5673,11 +5628,7 @@
   /** 从别处（如诊断结果里的链接）跳到某个配置面板，复用菜单点击逻辑 */
   function activateConfigPanel(name) {
     var li = $('#cfgTree li[data-panel="' + name + '"]');
-    if (li) {
-      // 目标面板在高级组里、当前又是简易模式时，自动切到专业模式再跳
-      if (li.closest('.adv-only') && !cfgModeIsPro()) setCfgMode(true);
-      li.click();
-    }
+    if (li) li.click();
   }
 
   function initConfig() {
@@ -6115,7 +6066,6 @@
     initPlayback();
     initEvents();
     initConfig();
-    initCfgMode();
     initHelpTip();
     initMobileEnhancements();
 

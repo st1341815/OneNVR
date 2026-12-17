@@ -2,6 +2,30 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.1 — 取消「简易 / 专业」模式开关，配置页始终按专业模式展开
+
+**背景**：2.1.0 把监控与备份、巡检、网络、转码等整组塞进配置页后，默认的「简易模式」
+只露出 5 个常用面板，新加的 3 组被藏起来，反而找不到；开关本身对单机自用也没有意义。
+本版把开关拆掉，**配置页永远按专业模式渲染**（全部 4 组 11 个面板 + 全部字段），
+不再有 localStorage 里的模式状态。
+
+**改动**
+
+- `index.html`：删掉侧栏顶部的 `#cfgMode` 分段开关；`#page-config` 去掉 `mode-simple` 类；
+  树里 8 处 `adv-only` 标记一并去掉（简易模式没了，这些记号已无意义）。
+- `app.js`：删掉 `CFG_MODE_KEY / cfgModeIsPro / applyCfgMode / setCfgMode / initCfgMode`
+  五段逻辑与 `initCfgMode()` 调用；`activateConfigPanel()` 里「跳到高级组先自动切专业」
+  的分支随之简化成直接 `click()`；`HELP_Q_SEL` 收敛为 `#page-playback .q-tip, #page-config .q-tip`。
+- `cfg-mode.css` → **`help-tip.css`**：文件原先混着两件事（模式开关 + 问号图标浮层），
+  开关删掉后只剩问号浮层，改名并重写选择器（原 `#page-config.mode-simple span.tip/hint`
+  自动变问号的规则整段删除，其余 `#helpTip` 浮层、`.q-tip` 圆点、窄屏隐藏规则原样保留）。
+- `mobile-portrait.css`：删掉 `#page-config .cfg-mode` 与两处 `.cm-btn`（竖屏下模式开关那一行没了，
+  配置侧栏从两行回到单行）。
+
+**行为差异（唯一可感知的）**：简化模式下被自动收成「?」图标的普通说明文字
+（`span.tip` / `span.hint`，没显式标 `.q-tip` 的）恢复成正常文字直接显示；
+显式标了 `.q-tip` 的仍显示为问号圆点、悬停出浮层，回放页行为不变。
+
 ## 2.1.0 — 导航整合：配置与备份归位，概况 / 日志升到顶栏
 
 **背景**：2.0.0 并 erm 时为了不动 292 KB 的 `app.js`，把新能力挂在独立的「监控」页签里，
