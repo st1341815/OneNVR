@@ -367,7 +367,7 @@ test('upstream: deadline 单独判（过期后 status 仍是 ok）', () => {
 });
 
 test('upstream: 地址规整（粘整条页面地址也能用到 /health）', () => {
-  assert.strictEqual(upstream.healthUrl('http://192.168.1.10:8080/cloud/#/login'), 'http://192.168.1.10:8080/health');
+  assert.strictEqual(upstream.healthUrl('http://192.168.1.50:8080/cloud/#/login'), 'http://192.168.1.50:8080/health');
   assert.strictEqual(upstream.healthUrl('https://e.example.com/health'), 'https://e.example.com/health');
   assert.strictEqual(upstream.healthUrl('ftp://x'), '');
   assert.strictEqual(upstream.parseDeadline('2026-11-10 19:03:18'), new Date(2026, 10, 10, 19, 3, 18).getTime());

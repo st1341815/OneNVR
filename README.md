@@ -1,39 +1,53 @@
 # OneNVR · 网络录像 + 录像监控（合并版）
 
-自有内核的网络录像应用（Node.js，零 npm 依赖，内置 `node:sqlite`）＋ 从
-「EasyNVR 录像监控（erm）」迁入的录像监控能力，单个进程、单个界面、单个 fpk。
+飞牛 fnOS 上的自托管网络录像（NVR）应用：**一个进程、一个界面、一个 `.fpk`**。
 
-- 应用名：`onenvr`　版本：`2.1.7`（manifest）
-- 后端：`app/server/src`（纯 Node ≥ 22.5，无需 npm install）
-- 前端：`app/server/public`（无构建步骤，直接改）
-- 运行时二进制：`app/server/media/{ffmpeg,mediamtx}`（**不入库**，见下）
+自研 NVR 内核（Node.js ≥ 22.5，零 npm 依赖，内置 `node:sqlite`）＋ 从
+「EasyNVR-RecordAlert（erm）」迁入的录像监控能力（断流巡检 / 每日日报 / 源端巡检 / 多渠道推送 / 配置备份）。
+
+- 应用名：`onenvr`　版本：`2.1.14`
+- 后端：`onenvr/app/server/src`（纯 Node，无 `npm install`）
+- 前端：`onenvr/app/server/public`（无构建步骤，直接改）
+- 运行时二进制：`onenvr/app/server/media/{ffmpeg,mediamtx}`（**不进仓库**，见下）
 - 打包清单：`onenvr/manifest`（fnOS 平铺 `key = value`，不能有 `[section]`）
 
-## 目录
+## 特性
 
+**录像**
+
+- 接入海康 / 大华 / 宇视 / TP-Link / Reolink 等品牌网络摄像机（RTSP / ONVIF），
+  局域网自动发现（网段扫描 / ONVIF 探测）、摄像机 IP 漂移自动跟随（IP follow）。
+- 7×24 定时录像与移动侦测事件录像，分段落盘 + `recordings` 索引表，
+  存储配额 / 保留天数 / 写满策略（覆盖或停录）可配。
+- 多画面实时预览（WebRTC/HLS，低延迟，内嵌播放器）、多路同屏时间轴回放、
+  按时间裁剪导出（录制片段直出 MP4）。
+- H.265 → H.264 转码（可选 VAAPI 硬解，无硬解时 x264 软转）、RTSP 代理多路复用。
+- 录像覆盖热力图（近 7 天 / 近 30 天，日期 × 小时粒度）、在线时长 / 在线率统计。
+
+**监控与运维**
+
+- **断流巡检**：按「最后一段录像结束到现在的空洞」判断（不扫盘、不被目录结构绑死）；
+  进入断流推一条、同一条按间隔重推、恢复补一条。事件录像（motion）默认不判。
+- **录像日报**：每天按设定时间把昨天的录像统计推到指定通道；**推送内容可勾选**
+  （总体概览 / 各通道明细 / 异常通道 / 无录像通道 / 存储余量），支持预览。
+- **源端巡检**：探测自身或外部 `/health`，授权到期单独判、按等级重推。
+- **多渠道推送**：钉钉（含加签）/ 飞书 / 企业微信 / 邮件 SMTP / 通用 Webhook，
+  可多条并存；支持免打扰时段、全局限流、按事件类型开关。
+- **配置备份**：单 JSON 备份（定时 / 列表 / 恢复前自动快照 / 导入导出），
+  落点可选本机目录、S3 兼容对象存储或两者；含通道表全部列与摄像机凭据密钥（可选）。
+- **运行日志**：按记录块倒序查看 + 导出。
+
+## 安装
+
+从 [Releases](../../releases) 下载 `onenvr-<版本>.fpk`，在飞牛应用中心安装，或在目标机：
+
+```bash
+sudo appcenter-cli install-fpk onenvr-2.1.14.fpk --volume-id 1 --yes
 ```
-onenvr/                 ← fnpack 打包源目录（app/ 里的东西会落到 /var/apps/onenvr/target/）
-  manifest              应用清单：版本、端口、依赖（nodejs_v22）、桌面入口
-  ICON.PNG ICON_256.PNG 应用中心图标（64 / 256）
-  cmd/                  install/upgrade/uninstall/config 生命周期脚本 + main（启停）
-  config/privilege      运行身份 run-as=package，用户名 nvr
-  config/resource       共享目录声明
-  nvr.conf              默认配置模板
-  app/ui/config         桌面入口（onenvr.Application → 8080）
-  app/server/src/       后端
-    index.js            入口：配置 → DB → 路由 → 引擎 → 录像计划 → 监控心跳
-    api/monitor.js      监控接口（overview / outages / report / scan / upstream / notify / backups / logs / config）
-    sys/stats.js        在线率、断流清单、覆盖热力图（按通道分块）
-    sys/monitor.js      断流巡检 + 每日日报 + 去重状态机
-    sys/upstream.js     源端巡检（外部 /health 或自身健康）
-    sys/notify.js       多渠道推送：钉钉（加签）/ 飞书 / 企微 / SMTP / 通用 Webhook
-    sys/backup.js       配置备份（tar.gz，本地目录落点）
-    sys/backup-json.js  单 JSON 备份（定时 / 列表 / 恢复 pre-restore / 删除 / 导出 / 导入 / S3 落点）
-    util/s3.js          零依赖 S3 客户端（AWS SigV4：Head/Put/Get/List/Delete）
-  app/server/public/    前端；monitor.js + monitor.css 负责「统计」「日志」两页与配置页的巡检/推送/备份面板，其余仍在 app.js
-test/selftest.js        node --test 自检（20 项）
-build.sh                一键构建 .fpk
-```
+
+安装后打开 `http://<NAS 地址>:8080`（默认端口 8080，HTTPS 8443、RTSP 8554）。
+
+> `onenvr` 与旧 `wangluonvr` 共用 8080 端口，同机同时装两个需先停用旧的。
 
 ## 构建
 
@@ -41,62 +55,92 @@ build.sh                一键构建 .fpk
 bash build.sh          # 产物在 dist/onenvr.fpk
 ```
 
-`build.sh` 有六步：清垃圾 → 校准权限（**保留 ffmpeg/mediamtx 的可执行位**）→
-校验二进制与 mediamtx 的 sha256 → 校验 manifest 必填键 → 校验 config JSON →
+`build.sh` 分六步：清垃圾 → 校准权限（**保留 `ffmpeg` / `mediamtx` 的可执行位**）→
+校验二进制与 `mediamtx.sha256` → 校验 `manifest` 必填键 → 校验 config JSON →
 跑 `test/selftest.js` → `fnpack build --nosign`（产物落在 cwd，脚本会挪进 `dist/`）。
 
-### 运行时二进制不在库里
+### 运行时二进制不进仓库
 
-`ffmpeg`（≈65 MB）与 `mediamtx`（≈54 MB）被 `.gitignore` 排除，构建前需从线上机拷进来，
-否则 build.sh 会直接报错退出：
+`ffmpeg`（≈65 MB）与 `mediamtx`（≈54 MB）被 `.gitignore` 排除，**Release 里的 fpk 已内置**；
+自己从源码构建时需先把两者放进 `onenvr/app/server/media/`：
+
+- `mediamtx`：任意官方发布版，需与 `onenvr/app/server/media/mediamtx.sha256` 校验一致；
+- `ffmpeg`：静态构建（含 libx264 / libva，非静态可直接用）。
 
 ```bash
 cd onenvr/app/server/media
-scp admin@10.0.0.1:/vol1/@appcenter/wangluonvr/server/media/ffmpeg .
-scp admin@10.0.0.1:/vol1/@appcenter/wangluonvr/server/media/mediamtx .
 chmod 755 ffmpeg mediamtx
-sha256sum -c mediamtx.sha256      # bfa372a1... 必须匹配
+sha256sum -c mediamtx.sha256   # 必须匹配
 ```
 
 ### fnpack 踩过的坑（改包结构时别再犯）
 
 - `app/` 才是载荷目录：`ui/`、`server/` 必须放在 `app/` 下，放包根 fnpack 会报
-  `Compress app.tgz file error : lstat .../bin: no such file or directory`（错误信息完全没提目录结构，别被带偏）。
-- 包根必须有 `ICON.PNG`(64×64) 与 `ICON_256.PNG`(256×256)，缺了报 `Required file ICON.PNG is missing`。
+  `Compress app.tgz file error : lstat .../bin: no such file or directory`。
+- 包根必须有 `ICON.PNG`(64×64) 与 `ICON_256.PNG`(256×256)。
 - `app/ui/config` 里桌面入口的 key 必须等于 manifest 的 `appname`（`onenvr.Application`）。
-- 本机没配开发者证书时用 `--nosign`（本仓库默认），产物仅本地调试用。
+- 本机没配开发者证书时用 `--nosign`（本仓库默认）。
 - 产物输出到**当前工作目录**，不是 `-d` 指定的目录。
 
-## 安装
+## 目录
 
-```bash
-# 装到飞牛（目标机）
-sudo appcenter-cli install-fpk dist/onenvr.fpk --volume-id 1 --yes
+```
+onenvr/                  ← fnpack 打包源目录
+  manifest               应用清单（版本、端口、依赖、桌面入口）
+  ICON.PNG ICON_256.PNG  应用图标
+  cmd/                   install / upgrade / uninstall / config 生命周期脚本 + main（启停）
+  config/                privilege（运行身份 run-as=package，用户名 nvr）、resource
+  nvr.conf               默认配置模板
+  app/ui/config          桌面入口
+  app/server/src/
+    index.js             入口：配置 → DB → 路由 → 引擎 → 录像计划 → 监控心跳
+    db.js                迁移 + SQLite（node:sqlite）
+    scheduler.js         录像计划、索引、保留策略
+    net/                 网段发现、ONVIF、RTSP 探测、IP 跟随
+    media/               MediaMTX 控制、RTSP 代理、转码、HLS 代理、录像索引、motion
+    api/                 auth / channels / live / playback / transcode / events /
+                         record-status / monitor / system
+    sys/                 monitor（巡检 + 日报）/ stats / notify / upstream /
+                         backup / backup-json / backup-scope / settings / alerts / fnos
+    util/                http、log、smtp、s3（SigV4）、tar、secret、recovery、tls、jwt …
+  app/server/public/     前端（index.html + app.js + monitor.js + CSS，无构建）
+  app/server/tools/      init-admin.js、migrate-easynvr.js
+test/selftest.js         node --test 自检（29 项）
+tools/                   旧 EasyNVR 录像迁移脚本（python3）
+build.sh                 一键构建 .fpk
 ```
 
-⚠️ **与现有 `wangluonvr` 抢 8080**：onenvr 是 wangluonvr 的合并升级版，同机同时装两个时
-必须先在应用中心停用/卸载旧的，再装新的（否则端口冲突起不来）。
+## 自测
 
-## 监控口径（与 erm 对齐的地方 & 故意改的地方）
+```bash
+node --test test/selftest.js
+```
 
-- 数据来源换成 **自己的 `recordings` 索引表**（`scheduler.indexRecordings` 写的），不再扫
-  外部 EasyNVR 目录 —— 不扫盘、不被目录结构绑死，升级完历史数据立刻可用。
-- 不判的通道：未启用 / `record_mode = off`；事件录像（`motion`）默认也不判
-  （画面静止不触发是正常行为，判了天天误报），开关 `motionSkip`。
-- 断流告警进入推一条、同一条按 `alertRepeatMin` 重推、恢复补一条；「立即巡检」只出结果，
-  **不动状态机也不推送**。
-- 推送走 `notify.push(event, ...)`，受免打扰时段与事件开关约束；被跳过时不推进 `lastPushAt`，
-  下一轮会再试。
-- 日报、源端巡检（`url` 留空 = 巡检自己的引擎/通道健康，填了 = 探外部 `/health` 并单判授权到期）。
-- 备份两条腿：`sys/backup.js` 的 tar.gz 本机快照留档（原有）；`sys/backup-json.js` 的
-  **单 JSON 备份**（对齐 erm：设置 / 每日定时 / 列表 / 恢复（先自动 pre-restore）/ 删除 /
-  导出 / 导入 / 保留份数，落点可选本机目录、对象存储（S3）或两者）。恢复时 `backup.cfg`
-  属保护名单不回退。
-- 日志接口按**记录倒序**返回（行首时间戳切块 → 反转块序、块内顺序保持），老接口 `order=asc` 仍可取原文。
+29 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
+notify（平台识别与请求体、旧单 Webhook 迁移、多通道推送、留空密钥保持）、
+smtp（RFC 2047 主题 + base64 正文、与假服务器完整对话）、
+upstream（deadline 单独判、地址规整、状态机）、
+monitor（配置校验、断流首推→沉默→重推→恢复、每日日报、**日报内容项按勾选生成**）、
+tar（往返）、backup（生成 / 列表 / 读取 / 删除，含防穿越）、
+backup-json（恢复保留新增列、保护 `backup.*`、`cred.key` 随备份）、
+playback（MediaMTX 超时冷却）、recordingIndex（多轨 fMP4 索引 / 侧车缓存）、
+rtsp-proxy（僵死看门狗）、logs（倒序切块）。
+
+## 监控口径
+
+- 数据来源是**自己的 `recordings` 索引表**（`scheduler.indexRecordings` 写入），不扫外部目录。
+- 不判的通道：未启用 / `record_mode = off`；事件录像（`motion`）默认也不判。
+- 断流告警进入推一条、同一条按 `alertRepeatMin` 重推、恢复补一条；
+  「立即巡检」只出结果，**不动状态机也不推送**。
+- 推送走 `notify.push(event, ...)`，受免打扰时段与事件开关约束；被跳过时不推进 `lastPushAt`。
+- 日报、源端巡检（`url` 留空 = 巡检自己，填了 = 探外部 `/health` 并单独判授权到期）。
+- 备份两条腿：本机 tar.gz 快照；单 JSON 备份（定时 / 恢复前自动快照 / 导入导出 / S3）。
+  恢复时 `backup.cfg`、`backup.state` 属保护名单，不被旧快照回退。
+- 日志接口按记录块倒序返回（行首时间戳切块 → 反转块序，块内顺序保持）。
 
 ## 旧 EasyNVR 录像迁移
 
-OneNVR 认现行布局 `<videoDir>/<chNN>/<YYYY-MM-DD>/<YYYY-MM-DD_HH-MM-SS-ffffff>_+0800.mp4`；
+OneNVR 的录像布局是 `<videoDir>/<chNN>/<YYYY-MM-DD>/<YYYY-MM-DD_HH-MM-SS-ffffff>_+0800.mp4`，
 旧 EasyNVR 是 `<videoDir>/<chNN>/<YYYYMMDD>/<YYYYMMDDHHMMSS>-<durationMs>.mp4`。
 `tools/migrate-easynvr-recordings.py` 原地改名（同一文件系统 rename，O(1)，不复制不转码）：
 
@@ -104,26 +148,11 @@ OneNVR 认现行布局 `<videoDir>/<chNN>/<YYYY-MM-DD>/<YYYY-MM-DD_HH-MM-SS-ffff
 python3 tools/migrate-easynvr-recordings.py \
   --video-dir /vol3/1000/NVR/OneNVR \
   --log easynvr-rename-map.tsv \
-  [--dry-run]        # 先看清单，不落盘
+  [--dry-run]
 ```
 
-- 目录 `YYYYMMDD/` → `YYYY-MM-DD/`；同日已存在时逐个文件并入，不覆盖。
-- 文件名 `YYYYMMDDHHMMSS-<ms>.mp4` → `YYYY-MM-DD_HH-MM-SS-<ffffff>_+0800.mp4`
-  （同秒多段依次 `000000`、`000001`…，起始时刻按秒解析）。
-- `YYYYMMDD_event/`（事件抓拍 jpg）保持原样，OneNVR 不展示抓拍。
-- 输出 `old\tnew` 的 TSV 映射，可按它反向 rename 回滚。
-- 属主须为 `nvr`（918:912）且可读，脚本结尾会核对。
+输出 `old<TAB>new` 的 TSV 映射，可按它反向 rename 回滚。
 
-## 自测
+## 版本记录
 
-```bash
-node --test --test-reporter=tap test/selftest.js
-```
-
-覆盖 20 项：stats（区间合并 / rangeBounds 四档 / 今日 KPI / 断流清单 48h 滚动窗 / 分档边界左开右闭）、
-notify（平台识别与请求体、旧单 Webhook 迁移为多通道、多通道推送与留空密钥保持）、
-smtp（RFC 2047 主题 + base64 正文、与假服务器走完 EHLO/AUTH/MAIL/RCPT/DATA/QUIT）、
-upstream（deadline 单独判、地址规整、状态机含「手动不动状态」）、
-monitor（配置校验、断流首推→沉默→重推→恢复、每日日报到期与手动发）、tar（往返）、
-backup（生成/列表/读取/删除，含文件名防穿越）、
-playback（MediaMTX 录像列表超时后的 5 分钟冷却）、cleanup。
+见 [CHANGELOG.md](CHANGELOG.md)。

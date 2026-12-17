@@ -26,7 +26,7 @@ MEDIA="$PKG/app/server/media"
 for b in ffmpeg mediamtx; do
     if [ ! -x "$MEDIA/$b" ]; then
         echo "缺少可执行文件：$MEDIA/$b" >&2
-        echo "  从线上机拷：scp admin@10.0.0.1:/vol1/@appcenter/wangluonvr/server/media/$b $MEDIA/" >&2
+        echo "  这两个二进制不进仓库（见 README「运行时二进制」）：把同名的 ffmpeg / mediamtx 放进 $MEDIA/ 后重跑" >&2
         exit 1
     fi
 done
