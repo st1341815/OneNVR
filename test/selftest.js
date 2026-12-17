@@ -501,10 +501,131 @@ test('playback: MediaMTX 录像列表超时后冷却（不每次卡 4 秒）', a
     shift += 5 * 60 * 1000;   // 冷却结束
     await playback.loadSegments(cfg, 'ch01');
     assert.strictEqual(calls, 2, '冷却结束允许再试');
+
+    shift += 6 * 60 * 1000;   // 第二次失败后指数退避到 15 分钟
+    await playback.loadSegments(cfg, 'ch01');
+    assert.strictEqual(calls, 2, '连续失败按指数退避（5 → 15 分钟）');
+
+    shift += 10 * 60 * 1000;  // 累计 16 分钟，退避结束
+    await playback.loadSegments(cfg, 'ch01');
+    assert.strictEqual(calls, 3, '退避结束允许再试');
   } finally {
     Date.now = realNow;
     mt.listRecordings = orig;
   }
+});
+
+/* ---------------------------------------------------------------- 录像位置索引 */
+
+/* 合成一段多轨 fMP4：ftyp + moov（1 视频轨 + 1 音频轨）+ 4 个 moof/mdat 分片，
+ * 且每个分片里 traf 的先后顺序交替（MediaMTX 真实产物就是这样）。
+ * 旧实现按 traf 下标取 tfdt[0]，把音频时间戳当视频时间轴 → 索引建不出来。 */
+function mp4box(type, ...parts) {
+  const body = Buffer.concat(parts);
+  const b = Buffer.alloc(8 + body.length);
+  b.writeUInt32BE(8 + body.length, 0);
+  b.write(type, 4, 'latin1');
+  body.copy(b, 8);
+  return b;
+}
+function fullbox(type, ver, flags, ...parts) {
+  const head = Buffer.alloc(4);
+  head[0] = ver;
+  head.writeUIntBE(flags, 1, 3);
+  return mp4box(type, head, ...parts);
+}
+const u32b = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+const u64b = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; };
+
+function mp4trak(tid, timescale, kind) {
+  const tkhd = fullbox('tkhd', 0, 3, u32b(0), u32b(0), u32b(tid), u32b(0), u32b(0));
+  const mdhd = fullbox('mdhd', 0, 0, u32b(0), u32b(0), u32b(timescale), u32b(0),
+    Buffer.from([0x55, 0xc4]), Buffer.from([0, 0]));
+  const hdlr = fullbox('hdlr', 0, 0, u32b(0), Buffer.from(kind, 'latin1'),
+    Buffer.alloc(12), Buffer.from('x\0', 'latin1'));
+  return mp4box('trak', tkhd, mp4box('mdia', mdhd, hdlr));
+}
+function mp4traf(tid, dts, ver) {
+  const tfhd = fullbox('tfhd', 0, 0, u32b(tid));
+  const tfdt = ver === 1 ? fullbox('tfdt', 1, 0, u64b(dts)) : fullbox('tfdt', 0, 0, u32b(dts));
+  return mp4box('traf', tfhd, tfdt);
+}
+function mp4moof(seq, trafs) {
+  return mp4box('moof', fullbox('mfhd', 0, 0, u32b(seq)), ...trafs);
+}
+
+test('recordingIndex: 多轨 fMP4 按 track_ID 建索引 + 拼流 tfdt 归零', async () => {
+  const { Writable } = require('node:stream');
+  const recIndex = require('../onenvr/app/server/src/media/recordingIndex');
+  const ftyp = mp4box('ftyp', Buffer.from('isom', 'latin1'), u32b(512),
+    Buffer.from('isomiso2mp41', 'latin1'));
+  const moov = mp4box('moov', mp4trak(1, 90000, 'vide'), mp4trak(2, 48000, 'soun'));
+  const mdat = mp4box('mdat', Buffer.from('AAAA'));
+
+  // traf 顺序交替：视频在前 / 音频在前换来换去；音频轨用 tfdt v0 走另一条分支
+  const f1 = mp4moof(10, [mp4traf(1, 0, 1), mp4traf(2, 0, 0)]);
+  const f2 = mp4moof(11, [mp4traf(2, 48000, 0), mp4traf(1, 90000, 1)]);
+  const f3 = mp4moof(12, [mp4traf(1, 180000, 1), mp4traf(2, 96000, 0)]);
+  const f4 = mp4moof(13, [mp4traf(2, 144000, 0), mp4traf(1, 270000, 1)]);
+  const abs = path.join(tmp, 'multi-track.mp4');
+  fs.writeFileSync(abs, Buffer.concat([ftyp, moov, f1, mdat, f2, mdat, f3, mdat, f4, mdat]));
+
+  recIndex.resetCache();
+  const st = fs.statSync(abs);
+  const idx = await recIndex.buildIndex(abs, st);
+  assert.ok(idx, '多轨乱序 traf 应能建出索引');
+  assert.deepStrictEqual(idx.frags.map((f) => f.ms), [0, 1000,2000,3000]);
+  assert.strictEqual(idx.timescale, 90000);
+
+  // 从 2000ms 起拼流：只有 f3 / f4，mfhd 序号重编为 1、2，tfdt 各自按轨道归零
+  const chunks = [];
+  const res = new Writable({ write(c, e, cb) { chunks.push(c); cb(); } });
+  res.writeHead = () => {};
+  const ok = await recIndex.streamIndexed(res, abs, idx, 2000, 0);
+  assert.strictEqual(ok, true);
+  if (!res.writableFinished) await new Promise((r) => res.once('finish', r));
+
+  const want = Buffer.concat([
+    ftyp, moov,
+    mp4moof(1, [mp4traf(1, 0, 1), mp4traf(2, 0, 0)]), mdat,
+    mp4moof(2, [mp4traf(2, 48000, 0), mp4traf(1, 90000, 1)]), mdat,
+  ]);
+  assert.deepStrictEqual(Buffer.concat(chunks), want);
+
+  // 普通 mp4（没有 moof）不算 fMP4：isProgressive 认得出来，回放直接本地直读
+  const plainAbs = path.join(tmp, 'plain.mp4');
+  fs.writeFileSync(plainAbs, Buffer.concat([ftyp, moov, mdat]));
+  assert.strictEqual(await recIndex.isProgressive(plainAbs, fs.statSync(plainAbs)), true);
+  assert.strictEqual(await recIndex.isProgressive(abs, st), false);
+});
+
+test('recordingIndex: 侧车缓存（按签名失效，版本号变化重建）', async () => {
+  const recIndex = require('../onenvr/app/server/src/media/recordingIndex');
+  const cfg = { dataDir: path.join(tmp, 'idx-data') };
+  const ftyp = mp4box('ftyp', Buffer.from('isom', 'latin1'), u32b(512));
+  const moov = mp4box('moov', mp4trak(1, 90000, 'vide'));
+  const mdat = mp4box('mdat', Buffer.from('AAAA'));
+  const abs = path.join(tmp, 'sidecar.mp4');
+  fs.writeFileSync(abs, Buffer.concat([
+    ftyp, moov,
+    mp4moof(1, [mp4traf(1, 0, 1)]), mdat,
+    mp4moof(2, [mp4traf(1, 90000, 1)]), mdat,
+  ]));
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(abs, old, old);
+  const st = fs.statSync(abs);
+  recIndex.resetCache();
+  const a = await recIndex.getIndex(cfg, abs, st);
+  assert.ok(a && a.frags.length === 2);
+  const side = fs.readdirSync(path.join(cfg.dataDir, 'rec-index'))[0];
+  const sidePath = path.join(cfg.dataDir, 'rec-index', side);
+  // 磁盘侧车被塞成旧版本号 → 必须重建而不是照用
+  const raw = JSON.parse(fs.readFileSync(sidePath, 'utf8'));
+  raw.v = 2;
+  fs.writeFileSync(sidePath, JSON.stringify(raw));
+  recIndex.resetCache();
+  const b = await recIndex.getIndex(cfg, abs, st);
+  assert.ok(b && b.v === 3, '旧版本侧车应被忽略并重建');
 });
 
 /* ---------------------------------------------------------------- 收尾 */

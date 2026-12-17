@@ -36,7 +36,7 @@ const BUILDING = new Map();  // abs -> Promise（同一文件并发请求只建�
 const MAX_MOOF = 256 * 1024;
 const MAX_BOXES = 500000;
 const WRITING_MS = 120 * 1000;
-const INDEX_VER = 2;
+const INDEX_VER = 3;   // 3：tfdt 按轨道号（tfhd.track_ID）对齐，修多轨 moof 顺序不固定
 
 function sigOf(st) { return st.size + ':' + Math.round(st.mtimeMs); }
 
@@ -112,25 +112,61 @@ async function readRange(fh, start, end) {
   return bytesRead === len ? buf : null;
 }
 
-/** moov -> trak -> mdia -> mdhd.timescale，tfdt 的时间单位 */
-function timescaleOf(moovBuf, base, hdr) {
+/**
+ * moov -> 每个 trak 的身份：{ tid(tkhd 轨道号), timescale(mdhd), hdlr(视频/音频) }。
+ *
+ * 【2.1.6】必须有轨道号：MediaMTX 写出的 fMP4 是「一视频 + 一音频」两条轨，
+ * 每个 moof 里两个 traf（各自一个 tfdt），而且**哪个 traf 在前并不固定**
+ * （实测 2026-12-17 的段里同一文件相邻 moof 会交替）。旧实现只看 timescale、
+ * 按数组下标取 tf[0]，于是拿音频的 tfdt 当视频时间轴、并仍按视频 90000 换算，
+ * 结果 ms 非单调 → buildIndex 直接判死返回 null → 所有回放都退回引擎重封装。
+ * 现在：轨道身份只认 tfhd/tkhd 的 track_ID，主轨优先 hdlr=vide 的那条。
+ */
+function tracksOf(moovBuf, base, hdr) {
+  const out = [];
   const outer = walk(moovBuf, base, base + hdr, base + moovBuf.length);
   for (const trak of outer.filter((b) => b.type === 'trak')) {
     const mid = walk(moovBuf, base, trak.start + trak.hdr, trak.end);
-    for (const mdia of mid.filter((b) => b.type === 'mdia')) {
-      const inner = walk(moovBuf, base, mdia.start + mdia.hdr, mdia.end);
-      const mdhd = inner.find((b) => b.type === 'mdhd');
-      if (!mdhd) continue;
-      const p = mdhd.start + mdhd.hdr - base;
-      if (p + 24 > moovBuf.length) continue;
-      const ver = moovBuf[p];
-      const at = p + 4 + (ver === 1 ? 16 : 8);
-      if (at + 4 > moovBuf.length) continue;
-      const ts = moovBuf.readUInt32BE(at);
-      if (ts > 0) return ts;
+    const tkhd = mid.find((b) => b.type === 'tkhd');
+    if (!tkhd) continue;
+    const tp = tkhd.start + tkhd.hdr - base;
+    if (tp + 4 > moovBuf.length) continue;
+    const tver = moovBuf[tp];
+    const tAt = tp + 4 + (tver === 1 ? 16 : 8);   // 跳过 creation/modification
+    if (tAt + 4 > moovBuf.length) continue;
+    const tid = moovBuf.readUInt32BE(tAt);
+    const mdia = mid.find((b) => b.type === 'mdia');
+    if (!mdia) continue;
+    const inner = walk(moovBuf, base, mdia.start + mdia.hdr, mdia.end);
+    const mdhd = inner.find((b) => b.type === 'mdhd');
+    if (!mdhd) continue;
+    const p = mdhd.start + mdhd.hdr - base;
+    if (p + 24 > moovBuf.length) continue;
+    const ver = moovBuf[p];
+    const at = p + 4 + (ver === 1 ? 16 : 8);
+    if (at + 4 > moovBuf.length) continue;
+    const timescale = moovBuf.readUInt32BE(at);
+    if (!(timescale > 0)) continue;
+    const h = inner.find((b) => b.type === 'hdlr');
+    let kind = '';
+    if (h) {
+      const hp = h.start + h.hdr - base + 8;   // version/flags(4) + pre_defined(4)
+      if (hp + 4 <= moovBuf.length) kind = moovBuf.toString('latin1', hp, hp + 4);
     }
+    out.push({ tid, timescale, kind });
   }
-  return 0;
+  return out;
+}
+
+/** 主轨（时间轴基准）：有 hdlr=vide 就取它，否则取第一轨 */
+function mainTrackOf(tracks) {
+  return tracks.find((t) => t.kind === 'vide') || tracks[0] || null;
+}
+
+/** 兼容旧导出：主轨的 timescale */
+function timescaleOf(moovBuf, base, hdr) {
+  const m = mainTrackOf(tracksOf(moovBuf, base, hdr));
+  return m ? m.timescale : 0;
 }
 
 /** moof -> mfhd.sequenceNumber 的字段位置（拼流后要从 1 重新编号） */
@@ -143,12 +179,22 @@ function seqNoOffset(moofBuf, base, hdr) {
   return at + base;
 }
 
-/** moof -> traf -> tfdt，收集每个轨道的时间戳字段位置（拼流时要归零） */
+/**
+ * moof -> 每个 traf 的 tfdt 字段（带所属轨道号）。
+ *
+ * 【2.1.6】轨道号来自同一 traf 里的 tfhd.track_ID；不再假设「tf[0] 就是视频」
+ * ——多轨 fMP4 的 traf 先后顺序由封装器决定，同一文件内也会变。
+ */
 function tfdtOf(moofBuf, base, hdr) {
   const out = [];
   const outer = walk(moofBuf, base, base + hdr, base + moofBuf.length);
   for (const traf of outer.filter((b) => b.type === 'traf')) {
     const kids = walk(moofBuf, base, traf.start + traf.hdr, traf.end);
+    const tfhd = kids.find((b) => b.type === 'tfhd');
+    if (!tfhd) return null;
+    const tp = tfhd.start + tfhd.hdr - base + 4;   // fullbox 4 字节之后 = track_ID
+    if (tp < 0 || tp + 4 > moofBuf.length) return null;
+    const tid = moofBuf.readUInt32BE(tp);
     for (const tfdt of kids.filter((b) => b.type === 'tfdt')) {
       const p = tfdt.start + tfdt.hdr - base;
       if (p + 8 > moofBuf.length) return null;
@@ -166,7 +212,7 @@ function tfdtOf(moofBuf, base, hdr) {
       } else {
         return null;
       }
-      out.push({ off: at + base, ver, dts });   // 绝对文件偏移（拼流时相对 moof 起点换算）
+      out.push({ tid, off: at + base, ver, dts });   // 绝对文件偏移（拼流时相对 moof 起点换算）
     }
   }
   return out.length ? out : null;
@@ -184,8 +230,12 @@ async function buildIndex(abs, st) {
 
     const moovBuf = await readRange(fh, moov.start, moov.end);
     if (!moovBuf) return null;
-    const timescale = timescaleOf(moovBuf, moov.start, moov.hdr);
-    if (!timescale) return null;
+    const tracks = tracksOf(moovBuf, moov.start, moov.hdr);
+    const mainTrack = mainTrackOf(tracks);
+    if (!mainTrack) return null;
+    const mainTid = mainTrack.tid;
+    const timescale = mainTrack.timescale;
+    if (!(timescale > 0) || !mainTid) return null;
 
     // 初始化头：ftyp / moov / free 等（sidx/ssix 描述的是原文件布局，拼流后失效，排除）
     const header = boxes.slice(0, moofAt[0])
@@ -207,11 +257,16 @@ async function buildIndex(abs, st) {
       frags.push({ s: b.start, m: b.end, e: end, seq, tf });
     }
 
-    // 每个轨道独立归零基准；时间轴用第一轨（通常是视频轨）
-    const base = frags[0].tf.map((t) => t.dts);
+    // 时间轴只跟主轨（视频）：每个 moof 里按 track_ID 找它的 tfdt，
+    // traf 的先后顺序无关（多轨 fMP4 里这个顺序并不稳定）。
+    const mainDts = [];
     for (const f of frags) {
-      if (f.tf.length !== base.length) return null;
-      f.ms = Math.round((f.tf[0].dts - base[0]) * 1000 / timescale);
+      const m = f.tf.find((t) => t.tid === mainTid);
+      if (!m) return null;
+      mainDts.push(m.dts);
+    }
+    for (let i = 0; i < frags.length; i++) {
+      frags[i].ms = Math.round((mainDts[i] - mainDts[0]) * 1000 / timescale);
     }
     if (frags.some((f, i) => i && f.ms < frags[i - 1].ms)) return null;
 
@@ -232,7 +287,10 @@ function valid(idx, sig) {
     Array.isArray(idx.frags) && idx.frags.length >= 2 &&
     idx.frags.every((f) => Number.isFinite(f.s) && Number.isFinite(f.m) &&
       Number.isFinite(f.e) && Number.isFinite(f.seq) &&
-      f.e > f.m && f.m > f.s && Array.isArray(f.tf) && f.tf.length);
+      f.e > f.m && f.m > f.s && Array.isArray(f.tf) && f.tf.length &&
+      f.tf.every((t) => Number.isFinite(t.tid) && t.tid > 0 &&
+        Number.isFinite(t.off) && Number.isFinite(t.dts) &&
+        (t.ver === 0 || t.ver === 1)));
 }
 
 /** 取索引：内存 -> 磁盘侧车 -> 现场构建（同文件并发去重）。结构不合规返回 null */
@@ -267,6 +325,32 @@ async function getIndex(cfg, abs, st) {
   })().finally(() => BUILDING.delete(abs));
   BUILDING.set(abs, job);
   return job;
+}
+
+/**
+ * 【2.1.6】普通 mp4（ftyp + moov + mdat，没有 moof 分片）。
+ *
+ * 旧 wangluonvr 时期录的存量文件（占绝大多数）是这种结构：MediaMTX 的
+ * playback 只认自己写的 fMP4，对它只会白扫一遍录像目录再报
+ * `no recording segments found`（实测每次 0.45 秒）。认出来就直接走本地
+ * 直读 serveFile，别再请引擎。
+ *
+ * 只认「有 moov 且一个 moof 都没有」——结构看不懂的、可能还在写的，
+ * 一律返回 false 保留原来的回退链路。
+ */
+async function isProgressive(abs, st) {
+  if (!st || !st.isFile() || st.size < 64) return false;
+  let fh;
+  try { fh = await fsp.open(abs, 'r'); } catch (_) { return false; }
+  try {
+    const boxes = await scanTopBoxes(fh, st.size);
+    if (!boxes.some((b) => b.type === 'moov')) return false;
+    return !boxes.some((b) => b.type === 'moof');
+  } catch (_) {
+    return false;
+  } finally {
+    try { await fh.close(); } catch (_) {}
+  }
 }
 
 /** 二分查找落点分片（最后一个 <= fromMs），越界返回 null 让调用方回退引擎 */
@@ -310,7 +394,15 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
   const at = fragmentAt(idx, fromMs);
   if (at < 0) return false;
   const endMs = durationSec > 0 ? fromMs + durationSec * 1000 : Infinity;
-  const base = idx.frags[at].tf.map((t) => t.dts);
+  // 每条轨各自的归零基准（按 track_ID）：落点片段里该轨的 tfdt；
+  // 落点片段缺某条轨时才往后找第一次出现的位置（多轨 fMP4 里几乎不会发生）
+  const baseOf = new Map();
+  for (const t of idx.frags[at].tf) if (!baseOf.has(t.tid)) baseOf.set(t.tid, t.dts);
+  if (baseOf.size < 2) {
+    for (let i = at + 1; i < idx.frags.length && baseOf.size < 8; i++) {
+      for (const t of idx.frags[i].tf) if (!baseOf.has(t.tid)) baseOf.set(t.tid, t.dts);
+    }
+  }
 
   let fh;
   try { fh = await fsp.open(abs, 'r'); } catch (_) { return false; }
@@ -343,8 +435,9 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
       for (let t = 0; t < f.tf.length; t++) {
         const info = f.tf[t];
         const p = info.off - f.s;
-        const shifted = info.dts - base[t];
-        if (p < 0 || p + (info.ver === 1 ? 8 : 4) > moof.length || shifted < 0) break;
+        const b = baseOf.get(info.tid);
+        const shifted = info.dts - (Number.isFinite(b) ? b : 0);
+        if (p < 0 || p + (info.ver === 1 ? 8 : 4) > moof.length || shifted < 0) continue;
         if (info.ver === 1) moof.writeBigUInt64BE(BigInt(shifted), p);
         else moof.writeUInt32BE(shifted >>> 0, p);
       }
@@ -410,7 +503,8 @@ async function prune(cfg, force) {
 
 module.exports = {
   getIndex, buildIndex, fragmentAt, streamIndexed, resetCache, forget, prune,
+  isProgressive,
   // 内部函数导出供单元测试直接验证
   _scanTopBoxes: scanTopBoxes, _walk: walk, _timescaleOf: timescaleOf,
-  _tfdtOf: tfdtOf, _seqNoOffset: seqNoOffset,
+  _tracksOf: tracksOf, _mainTrackOf: mainTrackOf, _tfdtOf: tfdtOf, _seqNoOffset: seqNoOffset,
 };

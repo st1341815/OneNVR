@@ -182,19 +182,28 @@ function learnBps(mtxPath, segs) {
  * 而本地文件（scanDir）足以支撑回放：索引虚拟流不依赖引擎，只缺 raw 时间串与
  * 引擎精确时长，用相邻段端点 / 学到码率兜底即可。所以超时/失败后冷却 5 分钟，
  * 期间直接跳过这条请求。
+ *
+ * 【2.1.6】失败冷却改为指数退避（5 分钟 → 15 分钟 → 45 分钟 …，上限 6 小时）：
+ * 录像目录攒到几万段后不是「偶尔慢」而是「必然超过超时」，而每 5 分钟还去
+ * 试一次就变成每 5 分钟白等 2.5 秒（外加引擎那边 9 秒的全目录扫描，实测
+ * `/v3/recordings/list` 47k 段要 9.3 秒 / 2.6 MB 响应）。成功后立刻归零。
  */
-const mtxListCooldown = new Map();  // mtxPath -> 下次允许请求的时间戳
+const mtxListCooldown = new Map();  // mtxPath -> { until, fails }
 const MTX_LIST_COOLDOWN_MS = 5 * 60 * 1000;
+const MTX_LIST_COOLDOWN_MAX_MS = 6 * 3600 * 1000;
 const MTX_LIST_TIMEOUT_MS = 2500;
 
 async function mtxRawList(cfg, mtxPath) {
-  const until = mtxListCooldown.get(mtxPath) || 0;
-  if (Date.now() < until) return [];
+  const st = mtxListCooldown.get(mtxPath);
+  if (st && Date.now() < st.until) return [];
   const raw = await mt.listRecordings(cfg, mtxPath, MTX_LIST_TIMEOUT_MS);
   if (raw === null) {
-    mtxListCooldown.set(mtxPath, Date.now() + MTX_LIST_COOLDOWN_MS);
+    const fails = (st ? st.fails : 0) + 1;
+    const wait = Math.min(MTX_LIST_COOLDOWN_MAX_MS, MTX_LIST_COOLDOWN_MS * Math.pow(3, fails - 1));
+    mtxListCooldown.set(mtxPath, { until: Date.now() + wait, fails });
     return [];
   }
+  mtxListCooldown.delete(mtxPath);   // 成功即清零退避
   return raw;
 }
 
@@ -578,7 +587,16 @@ function routes(app, deps) {
       return;
     }
 
-    if (hasLocal && cfg.playbackIndex !== false && start) {
+    // 【2.1.6】普通 mp4（旧 wangluonvr 时代的存量录像，ftyp+moov+mdat，没有 moof）：
+    // 位置索引天生用不上，引擎也只认自己写的 fMP4 分段 —— 调它只会白扫一遍录像
+    // 目录再报 `no recording segments found`（实测每次 0.45 秒）。认出来就直接
+    // 走本地直读 serveFile，索引与引擎两条路都不进。
+    let progressive = false;
+    if (hasLocal) {
+      try { progressive = await recIndex.isProgressive(abs, localStat); } catch (_) {}
+    }
+
+    if (hasLocal && !progressive && cfg.playbackIndex !== false && start) {
       const relMs = await playbackOffsetMs(cfg, mtxPath, file, start, ctx.query.t);
       if (relMs !== null) {
         const idx = await recIndex.getIndex(cfg, abs, localStat);
@@ -592,7 +610,7 @@ function routes(app, deps) {
     }
 
     // 兜底 1：MediaMTX 官方录像取流接口（服务端按 start 精确切流）
-    if (start && mt.isRunning() && !ctx.res.headersSent) {
+    if (start && !progressive && mt.isRunning() && !ctx.res.headersSent) {
       // duration 是 playback 服务的必填项：优先用该分段真实时长，
       // 取不到就按「段长 + 1 分钟」兜底，避免播放到一半被截断。
       let dur = Number(ctx.query.duration);

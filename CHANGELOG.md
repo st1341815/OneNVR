@@ -2,6 +2,36 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.6 — 回放位置索引支持多轨 fMP4（回放不再退回引擎重封装）
+
+- `media/recordingIndex.js` **修复（回放慢/停滞的根因之一）**：MediaMTX 写的是
+  「1 视频 + 1 音频」双轨 fMP4，每个 moof 里有两个 traf（各一个 tfdt），而且
+  **哪个 traf 在前在同一文件内还会交替**（实测 2026-12-17 的录像段）。旧实现按数组下标
+  取 `tf[0]` 当视频时间轴：
+  - 一半的 moof 拿到的是**音频**的 tfdt，却仍按视频 90000 换算 → ms 非单调 →
+    `buildIndex` 判死返回 `null` → `/api/playback/file` 每次都回退引擎 `/get`
+    重新封装（CPU 尖峰、换段/拖动要等整段被重推，实测 4.5 秒 TTFB + 画面停滞）。
+  - 新增 `tracksOf` / `mainTrackOf`：从 `moov → trak` 的 `tkhd.track_ID` +
+    `mdhd.timescale` + `hdlr` 拿轨道身份，主轨优先 `hdlr=vide`；
+  - `tfdtOf` 每条 tfdt 带上所属轨道号（同 traf 里 `tfhd.track_ID`），不再靠顺序；
+  - `buildIndex` 按主轨 `track_ID` 取每片时间戳算 ms；
+  - `streamIndexed` 拼流时按 `track_ID` **各自归零**（落点分片里该轨 tfdt 作基准），
+    `mdat` 一个字节不动；
+  - `INDEX_VER` 2 → 3：旧侧车（缺 tid / 按旧口径建）自动失效重建；
+  - `valid()` 增加 `tid` / `ver` 校验，坏侧车不会推给播放器。
+- `api/playback.js` `mtxRawList` 失败冷却由固定 5 分钟改为**指数退避**（5 → 15 → 45 分钟
+  …，上限 6 小时，成功清零）：实测 `GET 127.0.0.1:9997/v3/recordings/list` 47k 段要
+  9.3 秒 / 2.6 MB 响应，必然超时，固定 5 分钟一撞就是每个 5 分钟白等 2.5 秒 + 引擎全扫一遍。
+- `api/recordingIndex` 新增 `isProgressive(abs, st)`（有 moov 且无 moof），
+  `api/playback.js` 认出存量「普通 mp4」后**跳过索引与引擎**直接 `serveFile` 本地直读：
+  旧 wangluonvr 的文件不是 fMP4，引擎只会白扫一遍录像目录再报
+  `no recording segments found`（实测每次 0.45 秒）。结构看不懂 / 可能还在写的文件
+  仍走原回退链路。
+- `test/selftest.js` 增 2 项（selftest 20 → 22 项）：合成双轨 fMP4（traf 顺序交替、
+  音频轨 tfdt v0）→ 能建出索引、ms 单调、拼流后 mfhd 重编号 + tfdt 按轨归零
+  （逐字节比对），并核对 `isProgressive` 对普通 mp4 / fMP4 的判别；
+  侧车缓存与版本号失效重建。
+
 ## 2.1.5 — 旧 EasyNVR 录像迁移脚本 + 回放列表接口失败冷却
 
 - `tools/migrate-easynvr-recordings.py` **新增**：把旧 EasyNVR 的录像目录 / 文件名原地改名成
