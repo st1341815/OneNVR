@@ -1,0 +1,41 @@
+#!/bin/bash
+# 安装回调：把安装向导 wizard/install 收集的字段落地为 nvr.conf，
+# 并初始化管理员账号（密码只在内存/环境变量中存在，不写入任何文件）。
+# 幂等，可重复执行。
+set -u
+
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
+nvr_resolve wizard
+nvr_guard_wizard_defaults "Asia/Shanghai" "5"   # 覆盖安装时别被向导静态默认值带回初始设置
+
+# 两次密码一致性校验：向导里「登录密码」和「确认密码」必须完全相同。
+# 不一致时中止安装，并把原因写进 TRIM_TEMP_LOGFILE 让飞牛界面可见。
+# wizard_admin_pass2 是 1.0.2 新增字段：只要设置了登录密码，确认密码就必须填写且一致。
+# 仅当连登录密码都没传（≤1.0.1 的老飞牛向导缓存 / init-admin 之外的调用）时跳过，
+# 交给 init-admin.js 的既有逻辑处理，避免误伤无密码场景。
+PASS1="${wizard_admin_pass:-}"
+PASS2="${wizard_admin_pass2:-}"
+if [ -n "$PASS1" ]; then
+  if [ -z "$PASS2" ]; then
+    fatal "未填写「确认密码」，请返回安装向导，在确认密码栏再次输入登录密码。"
+  fi
+  if [ "$PASS1" != "$PASS2" ]; then
+    fatal "两次输入的登录密码不一致，请返回安装向导重新填写（登录密码与确认密码必须相同）。"
+  fi
+  log "登录密码与确认密码一致，校验通过"
+fi
+
+if ! nvr_write_conf; then
+  log "写入 $CONF 失败"
+  exit 1
+fi
+
+nvr_init_admin "${ADMIN_USER:-admin}" "${wizard_admin_pass:-}" 0
+
+nvr_write_desktop_config
+
+log "配置已写入 $CONF"
+log "  录像目录=${VIDEO_DIR:-<默认>}  时区=$TIMEZONE  单段=${SEGMENT_MINUTES}分钟"
+log "  管理员=${wizard_admin_user:-admin}"
+log "请在应用中心启动本应用，然后用上述账号登录 http://<飞牛地址>:8080/"

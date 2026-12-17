@@ -1,0 +1,4 @@
+#!/bin/bash
+# 用户打开「应用设置」表单前调用（fnOS 生命周期钩子）。
+# 表单默认值是静态的，实际落地值由 config_callback 从 nvr.conf / 向导变量解析。
+exit 0

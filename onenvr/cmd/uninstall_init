@@ -1,0 +1,118 @@
+#!/bin/bash
+# 卸载前调用：按 wizard/uninstall 的用户选择，决定是否清除本应用数据 / 录像。
+# 默认两项开关都是关闭的——什么都不删，最大程度保护用户数据。
+#
+# 安全护栏（任一不满足即跳过，绝不误删）：
+#   1. 只有 wizard_delete_data=1 才删应用数据目录；
+#   2. 数据目录路径必须包含本应用名，且命中 /vol* /mnt/* /var/apps 前缀；
+#   3. 录像目录只有 wizard_delete_recordings=1 且上一项也开启时才删；
+#   4. 录像路径必须包含 recordings 且是绝对路径，否则跳过。
+set -u
+
+APP_NAME="onenvr"
+
+# 把收到的原始值记进日志，便于真机核对飞牛 switch 实际传值格式
+echo "[nvr] 卸载向导原始值：delete_data=<${wizard_delete_data-未设置}> delete_recordings=<${wizard_delete_recordings-未设置}>"
+
+# switch 开启判定：飞牛各版本传值格式不一（1/true/on/yes/check/checked/enable 等），
+# 这里覆盖所有常见"真"值；只有明确的关闭值（空/0/false/off/no/disable）才算关。
+# 关键：飞牛 switch 实测可能传 "true"/"1"/"on"，也曾见传布尔序列化后的其它写法。
+is_on() {
+  local v
+  v="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$v" in
+    1|true|yes|on|checked|check|enable|enabled|y|t) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 通用删除前置校验：绝对路径 + 落在允许的存储前缀下 + 非根
+safe_path() {
+  local d="$1"
+  d="${d%/}"
+  [ -n "$d" ] && [ "$d" != "/" ] || return 1
+  case "$d" in
+    /vol*|/mnt/*|/var/apps/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 删应用数据目录：额外要求路径含应用名（这些目录是每应用独立的）
+safe_rm_appdir() {
+  local d="$1" kind="$2"
+  [ -n "$d" ] || return 0
+  d="${d%/}"
+  case "$d" in
+    "$APP_NAME"|*"$APP_NAME"*) ;;
+    *) echo "[nvr] 跳过（不含本应用名，$kind）：$d"; return 0 ;;
+  esac
+  safe_path "$d" || { echo "[nvr] 跳过（路径不在允许范围，$kind）：$d"; return 0; }
+  if [ ! -e "$d" ]; then
+    echo "[nvr] 目录不存在，跳过（$kind）：$d"
+    return 0
+  fi
+  if rm -rf -- "$d" 2>/dev/null; then
+    echo "[nvr] 已删除（$kind）：$d"
+  else
+    echo "[nvr] 删除失败（权限？请手动处理，$kind）：$d"
+  fi
+}
+
+# 删录像共享目录：录像目录不含应用名（形如 /vol2/@appshare/recordings），
+# 走独立校验——必须含 recordings 段、绝对路径、且只删到 recordings 这一层，
+# 绝不向上删除 @appshare 根，避免波及其它应用的共享目录。
+safe_rm_recordings() {
+  local d="$1"
+  [ -n "$d" ] || return 0
+  d="${d%/}"
+  case "$d" in
+    *recordings*) ;;
+    *) echo "[nvr] 跳过（非录像目录）：$d"; return 0 ;;
+  esac
+  safe_path "$d" || { echo "[nvr] 跳过（路径不在允许范围）：$d"; return 0; }
+  # 截断到 .../recordings，杜绝把参数里拼接的子路径当成目标
+  case "$d" in
+    */recordings) ;;
+    */recordings/*) d="${d%%/recordings/*}/recordings" ;;
+  esac
+  if [ ! -e "$d" ]; then
+    echo "[nvr] 录像目录不存在，跳过：$d"
+    return 0
+  fi
+  if rm -rf -- "$d" 2>/dev/null; then
+    echo "[nvr] 已删除录像目录：$d"
+  else
+    echo "[nvr] 录像目录删除失败（权限？请手动处理）：$d"
+  fi
+}
+
+echo "[nvr] 开始卸载清理判断（应用 $APP_NAME）"
+
+DELETE_DATA=0
+DELETE_REC=0
+is_on "${wizard_delete_data:-}" && DELETE_DATA=1
+is_on "${wizard_delete_recordings:-}" && DELETE_REC=1
+
+if [ "$DELETE_DATA" -ne 1 ]; then
+  echo "[nvr] 未选择删除数据：配置、数据库、录像全部保留，可直接重装沿用。"
+  exit 0
+fi
+
+# ---- 删除本应用数据目录（var/etc/home/tmp）----
+# 这些目录飞牛卸载时通常自己会清；这里显式再删一次，覆盖"手动安装"等不清数据的场景。
+safe_rm_appdir "${TRIM_PKGVAR:-}" "运行数据"
+safe_rm_appdir "${TRIM_PKGETC:-}" "配置"
+safe_rm_appdir "${TRIM_PKGHOME:-}" "用户数据"
+
+# ---- 录像目录：需二次开关，且路径必须含 recordings ----
+if [ "$DELETE_REC" -eq 1 ]; then
+  for p in ${TRIM_DATA_SHARE_PATHS:-}; do
+    safe_rm_recordings "$p"
+  done
+  echo "[nvr] 已按选择尝试删除录像共享目录（如录像在自定义目录，请手动清理）。"
+else
+  echo "[nvr] 未选择删除录像：录像文件保留。"
+fi
+
+echo "[nvr] 卸载清理判断完成。"
+exit 0

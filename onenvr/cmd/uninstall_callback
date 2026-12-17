@@ -1,0 +1,23 @@
+#!/bin/bash
+# 卸载后停止进程：避免卸载后服务仍在后台运行、占用 8080 端口。
+# 只停进程，绝不删除数据（录像 / 配置 / 数据库由飞牛的「删除应用数据」选项控制）。
+set -u
+
+VAR_DIR="${TRIM_PKGVAR:-/tmp/nvr-var}"
+PID_FILE="$VAR_DIR/nvr.pid"
+
+if [ -f "$PID_FILE" ]; then
+  pid=$(cat "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    for i in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE"
+fi
+
+# 兜底：残留的流媒体引擎子进程（appname 为 onenvr）
+pkill -f "onenvr/server/media/mediamtx" 2>/dev/null || true
+
+echo "[nvr] 已停止服务；录像与配置目录保留，重装后可继续沿用。"
+exit 0

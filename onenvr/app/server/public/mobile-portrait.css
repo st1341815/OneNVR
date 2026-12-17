@@ -1,0 +1,473 @@
+/* ==========================================================================
+   手机竖屏补完样式（最后加载，覆盖前 5 个样式表同特异性的旧规则）
+   --------------------------------------------------------------------------
+   作用域：
+     · @media (max-width:820px) and (orientation:portrait)
+         只允许三件事：安全区变量、触控下限、输入 16px。
+     · @media (max-width:430px) and (orientation:portrait)
+         手机竖屏全部重排规则。
+   ≥821px 与所有横屏（含 600–820 宽矮屏）一律零命中，桌面端逐像素不变。
+   除与既有 !important 正面冲突处外，不使用 !important。
+   ========================================================================== */
+
+/* ---------- 新增控件的基础态：桌面端不出现，也不改变任何既有元素 ---------- */
+.pb-week{display:none}
+.cols-toggle{display:none}
+.cal-mask{display:none}
+.cal-drawer-x{display:none}
+.sch-touch-hint{display:none}
+.rs-last-mobile{display:none}
+
+/* 事件新消息气泡：所有断点共用，只在有更新时出现 */
+.ev-new-bubble{
+  position:absolute;left:50%;top:4px;transform:translateX(-50%);z-index:12;
+  min-height:36px;padding:0 14px;border-radius:18px;
+  background:var(--accent);color:#fff;font-size:12px;font-weight:600;
+  border:1px solid #6bb2ff;box-shadow:0 6px 18px rgba(0,0,0,.45);
+  white-space:nowrap;
+}
+.ev-new-bubble[hidden]{display:none}
+.ev-stage{position:relative}
+body.cal-drawer-open{overflow:hidden}
+
+/* ---------- 431–820 竖屏：只做安全区 / 触控下限 / 输入 16px ---------- */
+@media (max-width:820px) and (orientation:portrait){
+  :root{
+    --sat:env(safe-area-inset-top,0px);
+    --sar:env(safe-area-inset-right,0px);
+    --sab:env(safe-area-inset-bottom,0px);
+    --sal:env(safe-area-inset-left,0px);
+  }
+  .topbar{
+    padding-left:calc(10px + var(--sal));
+    padding-right:calc(10px + var(--sar));
+  }
+  .toolbar,.pb-controls,.cfg-foot,.modal-foot,.side-foot,.timeline{
+    padding-bottom:calc(8px + var(--sab));
+  }
+  .tab,.layout,.ch-toggle,.cell-close,.tc-badge,.cm-btn,.tl-zbtn,.pb-snd,
+  .pbh-fs,.cal-day,.mini-btn,.brush,.sch-cell,.modal-x,.dl-x,
+  .row-act button,.tbl .act,.lnk-btn{
+    min-height:36px;
+  }
+  input,select,textarea{font-size:16px}
+}
+
+/* ==========================================================================
+   手机竖屏 ≤430px
+   ========================================================================== */
+@media (max-width:430px) and (orientation:portrait){
+
+  :root{
+    --sat:env(safe-area-inset-top,0px);
+    --sar:env(safe-area-inset-right,0px);
+    --sab:env(safe-area-inset-bottom,0px);
+    --sal:env(safe-area-inset-left,0px);
+    --gutter:12px;
+    --card-pad:12px;
+    --card-gap:10px;
+    --ctl-gap:8px;
+    --txt-3:#76869a;              /* 原 #5c6b7d 在深色底上对比不足 */
+  }
+
+  /* ---------- 骨架：安全区 + 间距 ---------- */
+  .topbar{
+    height:calc(52px + var(--sat));
+    padding-top:var(--sat);
+    padding-left:calc(8px + var(--sal));
+    padding-right:calc(8px + var(--sar));
+  }
+  main{
+    height:calc(100vh - 52px - var(--sat) - var(--sab));
+    height:calc(100dvh - 52px - var(--sat) - var(--sab));
+  }
+  .page.active{height:100%}
+  #page-live .stage,#page-playback .stage{padding:0 var(--gutter) calc(8px + var(--sab))}
+  #page-events .stage{padding:10px var(--gutter) calc(10px + var(--sab))}
+  #page-config .cfg-stage{padding:10px var(--gutter) calc(10px + var(--sab))}
+  .cf-card{padding:var(--card-pad);margin-bottom:var(--card-gap);border-radius:8px}
+  .tb-group,.pbc,.cfg-actions,.cfg-foot,.sch-brushes,.ev-filters{gap:var(--ctl-gap)}
+
+  /* ---------- 触控下限（覆盖现有偏小的选择器，不抢 q-tip 的 !important） ---------- */
+  .tab{height:36px;min-height:36px;padding:0 10px;font-size:12px}
+  .ch-toggle{width:36px;height:36px;min-width:36px;min-height:36px;flex-basis:36px;margin-left:2px}
+  .cell-close{min-width:36px;min-height:36px;height:36px;line-height:34px;padding:0 8px}
+  .tc-badge{min-height:36px;display:inline-flex;align-items:center;padding:0 10px;right:8px;top:40px}
+  .layout{width:36px;height:36px;min-height:36px}
+  .cm-btn{height:36px;min-height:36px;flex:1 1 0;min-width:0}
+  .tl-zbtn{height:36px;min-height:36px;min-width:36px;padding:0 8px}
+  #page-playback .pb-snd{height:36px;min-height:36px;padding:0 10px}
+  #page-playback .pbh-fs{width:36px;height:36px;min-height:36px}
+  .modal-x{width:44px;height:44px;min-height:44px;display:grid;place-items:center;font-size:16px}
+  .dl-x{width:36px;height:36px;min-height:36px;font-size:14px}
+  .cal-day{height:36px;min-height:36px;line-height:36px}
+  .cal-empty{height:36px;min-height:36px}
+  .cal-nav{min-width:44px;min-height:36px}
+  .row-act button,.tbl .act,.lnk-btn{min-height:36px;display:inline-flex;align-items:center;padding:0 8px}
+  .mini-btn{height:36px;min-height:36px}
+  .brush{min-height:36px;padding:0 10px}
+  .sch-cell{height:32px;min-height:32px}
+  .tb-btn{height:36px;min-height:36px}
+  /* 工具条/计划栏里的下拉（码流、计划通道）原为 32px，补到 36px 触控下限 */
+  #selStream,#selSchChannel{height:36px;min-height:36px}
+  #page-playback .pb-controls .tb-btn{min-height:36px}
+  #page-playback .pb-controls .tb-btn.play{width:44px;height:44px;min-height:44px}
+  /* 事件三角的透明命中区：视觉仍是 9px 三角，手指有 24×24 可点 */
+  .tl-track .tl-ev::before{
+    content:"";position:absolute;left:50%;top:-8px;
+    width:24px;height:24px;transform:translateX(-50%);
+    background:transparent;pointer-events:auto;
+  }
+
+  /* ---------- 输入框：16px 防 iOS 聚焦缩放，44px 高 ---------- */
+  input,select,textarea{font-size:16px;max-width:100%}
+  .form-grid input,.form-grid select,.form-grid textarea,
+  #page-config .form-grid input[type=text],
+  #page-config .form-grid input[type=number],
+  #page-config .form-grid input[type=password],
+  #page-config .form-grid input[type=time],
+  #page-config .form-grid input[type=date],
+  #page-config .form-grid select{
+    width:100%;max-width:100%;flex:1 1 100%;height:44px;
+    border-radius:6px;font-size:16px;padding:0 10px;
+  }
+  .frm input,.frm select,.frm textarea{width:100%;max-width:100%;height:44px;font-size:16px}
+  #page-playback .pb-search input{height:44px;font-size:16px}
+  #page-playback .pbc .tb-field select,
+  #page-playback .pb-step select,
+  #page-playback .pbc-datebox input[type=date]{height:36px;font-size:16px}
+  .ev-filters select{width:100%;height:36px;font-size:16px}
+  #page-preview .form-grid input{font-size:16px}
+
+  /* ---------- 字号下限与对比 ---------- */
+  body{font-size:13px}
+  .tip,.hint,.side-meta,.rs-sub,.rs-hint,.ch-no,.ev-card span,.dl-sub,.cal-foot{font-size:12px}
+  .tl-hours span,.sch-hours span,.pb-spec,.ch-form .sec-n{font-size:11px}
+  #page-config .cfg-head h2{font-size:17px}
+  #page-playback .pb-time{font-size:17px;font-variant-numeric:tabular-nums}
+  .tb-btn.primary,.lg-btn,
+  #page-playback .pb-controls .tb-btn.play{
+    background:linear-gradient(180deg,#2478d6,#1c6fd0);
+    border-color:#4b9ef7;color:#fff;
+  }
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #page-playback .pb-search input:focus-visible,
+  #page-playback .pbc-datebox input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ======================================================================
+     实况：16:9 宫格 + 单画面优先 + 通道 chip
+     ====================================================================== */
+  #page-live .side{flex-direction:row;align-items:stretch;flex:0 0 auto;height:auto;min-height:0;padding:0 var(--gutter)}
+  #page-live .tree{height:48px;flex:1 1 auto;min-width:0}
+  #page-live .ch-item{
+    height:48px;min-width:88px;padding:0 14px;
+    border-left:none;border-bottom:2px solid transparent;
+  }
+  #page-live .ch-item.active{border-bottom-color:var(--accent);border-left-color:transparent}
+  #page-live .viewer{
+    display:flex;align-items:center;justify-content:center;
+    flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    padding:8px 0;
+  }
+  #page-live .grid{
+    height:auto;flex:0 0 auto;width:100%;
+    grid-auto-rows:auto;align-content:center;gap:6px;
+  }
+  #page-live .cell{aspect-ratio:16/9;height:auto}
+  #page-live .grid.layout-1{height:100%;grid-template-rows:1fr}
+  #page-live .layout-1 .cell{aspect-ratio:auto;height:100%;min-height:220px}
+  #page-live .grid.layout-9,#page-live .grid.layout-16{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    grid-template-rows:none;grid-auto-rows:auto;
+  }
+  #page-live .grid:not(.layout-1) .osd-time,
+  #page-live .grid:not(.layout-1) .osd-foot{display:none}
+  #layoutBtns{flex:0 0 100%;width:100%;display:flex;justify-content:center;gap:var(--ctl-gap)}
+  #page-live .toolbar{gap:var(--ctl-gap);padding:8px 0 calc(8px + var(--sab));height:auto;flex:0 0 auto}
+  #page-live .toolbar>.tb-group:last-child{margin-left:0}
+
+  /* ======================================================================
+     回放：周日期条常驻 + 底部月历抽屉 + 两行控制条
+     ====================================================================== */
+  #page-playback .side{
+    flex-direction:row;align-items:stretch;flex:0 0 auto;
+    height:auto;min-height:0;padding:0 var(--gutter);
+  }
+  #page-playback .tree{height:48px;flex:1 1 auto;min-width:0}
+  #page-playback .pb-search,#page-playback .cal-fold,#page-playback .side::after{display:none}
+  /* .pb-cal 本体不能 display:none，否则 fixed 定位的月历抽屉会被一起隐藏；缩成 0 占位即可 */
+  #page-playback .pb-cal{display:block;width:0;height:0;min-height:0;overflow:visible}
+  #page-playback .ch-item{min-width:88px;height:48px}
+  #page-playback .side-foot{
+    width:auto;flex:0 0 auto;padding:4px 0;border-left:none;
+    align-items:center;justify-content:flex-end;
+  }
+  #page-playback .side-foot .mini-field{width:112px;font-size:11px;gap:2px;flex-direction:column}
+  /* 与事件筛选同源：styles.css 的 flex:1(flex-basis:0) 会把高度压到 25px，改固定不伸缩 */
+  #page-playback .side-foot .mini-field select{
+    flex:0 0 36px;width:100%;height:36px;min-height:36px;padding:0 2px;font-size:16px;
+  }
+
+  /* 周日期条：第一行是翻周 / 月历 / 原生日期输入，第二行是 7 个日期格 */
+  #page-playback .pb-week{
+    display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+    flex:0 0 auto;position:relative;min-height:92px;
+    padding:6px var(--gutter) 8px;
+    background:var(--panel);border-bottom:1px solid var(--line);
+  }
+  #page-playback .pbw-nav,#page-playback .pbw-cal{
+    flex:0 0 44px;width:44px;height:44px;min-height:44px;
+    display:grid;place-items:center;order:1;
+    border-radius:6px;border:1px solid var(--line);background:var(--panel-3);color:var(--txt-2);
+    font-size:20px;line-height:1;
+  }
+  #page-playback .pbw-cal{order:3;fill:none;stroke:var(--accent);stroke-width:1.7}
+  #page-playback .pbw-cal svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7}
+  #page-playback .pbw-cur{
+    order:2;flex:1 1 auto;min-width:0;padding:0 8px;
+    font-size:13px;color:var(--txt);font-variant-numeric:tabular-nums;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  #page-playback #pbDate{
+    position:absolute;left:var(--gutter);top:6px;z-index:3;
+    width:calc(100% - 112px);height:44px;
+    opacity:0;font-size:16px;border:0;padding:0;cursor:pointer;
+  }
+  #page-playback .pbw-days{
+    order:4;flex:1 1 100%;display:flex;gap:2px;min-width:0;height:48px;
+  }
+  #page-playback .pbw-day{
+    flex:1 1 0;min-width:0;height:48px;min-height:44px;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+    border-radius:6px;border:1px solid transparent;background:var(--panel-2);
+    color:var(--txt-2);font-size:11px;line-height:1.2;
+    font-variant-numeric:tabular-nums;position:relative;
+  }
+  #page-playback .pbw-day b{font-size:15px;font-weight:600;color:var(--txt)}
+  #page-playback .pbw-day .pbw-dot{
+    position:absolute;bottom:3px;left:50%;transform:translateX(-50%);
+    width:5px;height:5px;border-radius:50%;background:var(--accent);
+  }
+  #page-playback .pbw-day.sel{
+    background:rgba(47,143,245,.16);border-color:var(--accent);
+  }
+  #page-playback .pbw-day.sel b{color:#fff}
+  #page-playback .pbw-day.today::after{
+    content:"";position:absolute;top:3px;right:3px;width:4px;height:4px;border-radius:50%;background:var(--warn);
+  }
+
+  #page-playback .pb-head{
+    min-height:48px;height:auto;flex-wrap:wrap;gap:6px;
+    padding:8px 0;flex:0 0 auto;
+  }
+  #page-playback .pbh-name b{font-size:13px;max-width:60vw}
+  #page-playback .pbh-tags{margin-left:0;flex-wrap:wrap}
+  #page-playback .viewer{min-height:180px;padding:8px 0}
+  #page-playback .pb-controls{gap:var(--ctl-gap);padding:8px 0 calc(8px + var(--sab));height:auto;flex:0 0 auto}
+  #page-playback .pbc-trans{flex:1 1 100%;order:-1;justify-content:center}
+  #page-playback .pbc-date{display:none}
+  #page-playback .pbc-exp{margin-left:0;flex:1 1 100%;justify-content:center}
+  #page-playback .timeline{padding:8px 0 calc(8px + var(--sab));flex:0 0 auto}
+  #page-playback .tl-head{gap:8px;flex-wrap:wrap}
+  #page-playback .tl-body{
+    height:76px;flex:0 0 76px;overflow-y:auto;margin-top:6px;
+    touch-action:pan-y;-webkit-overflow-scrolling:touch;
+  }
+  #page-playback .tl-tracks,#page-playback .tl-track{min-height:18px}
+
+  /* 月历底部抽屉：默认隐藏，仅 body.cal-drawer-open 时显示；打开不触碰播放器 */
+  #page-playback #calBody{
+    display:none;position:fixed;left:0;right:0;bottom:0;z-index:160;
+    height:50vh;height:min(50dvh,420px);
+    max-height:50vh;max-height:min(50dvh,420px);overflow-y:auto;
+    padding:12px 12px calc(12px + var(--sab));
+    border-top:1px solid var(--line-2);border-radius:12px 12px 0 0;
+    background:var(--panel);box-shadow:0 -12px 36px rgba(0,0,0,.6);
+    opacity:1;transition:none;
+  }
+  body.cal-drawer-open #page-playback #calBody{display:block}
+  .cal-mask{position:fixed;inset:0;z-index:150;background:rgba(0,0,0,.55)}
+  .cal-mask:not([hidden]){display:block}
+  body.cal-drawer-open .cal-drawer-x{
+    display:grid;place-items:center;position:fixed;right:12px;
+    bottom:50vh;bottom:min(50dvh,420px);z-index:161;
+    width:44px;height:44px;border-radius:8px;
+    background:var(--panel-3);border:1px solid var(--line-2);color:var(--txt);
+  }
+
+  /* ======================================================================
+     事件：筛选整行 + 操作按钮第二行 + 概览横滚 + 表格操作纵排
+     注：三枚筛选保持同一行（单行筛选设计不变），仅把「刷新/清空历史」下移一行，
+     让三个下拉各拿到 ~1/3 整行宽度 —— 78px 时「全部事件/近 24 小时」会被原生
+     下拉裁成「全部事/近 24」，且 25px 高不达 36px 触控下限。 */
+  #page-events .side{
+    flex-direction:column;align-items:stretch;flex:0 0 auto;
+    height:auto;min-height:0;padding:8px var(--gutter) calc(10px + var(--sab));gap:6px;
+  }
+  #page-events .ev-filters{flex:0 0 auto;width:100%;min-width:0;flex-direction:row;gap:6px;padding:0}
+  #page-events .mini-field{
+    flex:1 1 0;min-width:0;flex-direction:column;align-items:stretch;gap:2px;font-size:11px;
+  }
+  /* flex:1 会按 flex-basis:0 分配高度，盖掉 height:36px 落到 25px；改为固定不伸缩 */
+  #page-events .ev-filters select{
+    flex:0 0 36px;width:100%;height:36px;min-height:36px;padding:0 2px;font-size:16px;
+  }
+  #page-events .side-foot{flex:0 0 auto;width:100%;padding:0;border-top:none;gap:8px;justify-content:flex-start}
+  #page-events .side-foot .mini-btn{flex:1 1 0;height:36px;min-height:36px;padding:0 8px;font-size:12px}
+  #page-events .ev-summary{
+    display:grid;grid-template-columns:none;
+    grid-auto-flow:column;grid-auto-columns:minmax(104px,1fr);
+    gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px;
+  }
+  #page-events .ev-card{padding:8px 10px;min-height:64px}
+  #page-events .ev-list th:nth-child(4),
+  #page-events .ev-list td:nth-child(4){display:table-cell}
+  #page-events .ev-list th:nth-child(1){width:64px !important}
+  #page-events .ev-list th:nth-child(2){width:70px !important}
+  #page-events .ev-list th:nth-child(3){width:66px !important}
+  #page-events .ev-list th:nth-child(4){width:auto !important}
+  #page-events .ev-list th:nth-child(5){width:64px !important}
+  #page-events .ev-list th,#page-events .ev-list td{padding:0 4px}
+  #page-events .ev-list td{white-space:normal;font-size:12px}
+  /* 日期/时刻强制各占一行并禁折，避免 64px 列里被切成「2026-12- / 15 / 14:02:53」三行 */
+  #page-events .ev-list .ev-row-time .d,
+  #page-events .ev-list .ev-row-time .t{white-space:nowrap}
+  #page-events .ev-list .ev-row-time .d{font-size:10px}
+  /* 类型徽标是 nowrap，最长「IP 自动跟随」75px > 列宽 70px 会溢出压到「通道」列；
+     允许在自身格内折行，最长词 4 字不会破，裁剪兜底。 */
+  #page-events .ev-list td:nth-child(2){overflow:hidden}
+  #page-events .ev-list .ev-type{
+    white-space:normal;overflow-wrap:anywhere;max-width:100%;line-height:1.35;
+  }
+  #page-events .ev-list .ev-row-detail{
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+    overflow:hidden;max-height:36px;line-height:18px;word-break:break-all;
+  }
+  #page-events .row-act{display:flex;flex-direction:column;gap:4px;align-items:stretch}
+  #page-events .row-act button{font-size:11px;width:100%;justify-content:center}
+
+  /* ======================================================================
+     配置：两行侧栏 + 单列表单 + 吸底动作条 + 精简列
+     ====================================================================== */
+  #page-config .side{
+    flex-direction:column;flex:0 0 auto;height:auto;min-height:0;padding:0;
+  }
+  #page-config .cfg-mode{height:36px;min-height:36px;margin:6px var(--gutter);padding:3px;gap:6px}
+  #page-config .cfg-tree{
+    display:flex;flex-direction:row;align-items:stretch;
+    height:46px;flex:0 0 46px;min-width:0;overflow-x:auto;overflow-y:hidden;
+    padding:0 var(--gutter);gap:4px;scrollbar-width:none;
+  }
+  #page-config .cfg-tree::-webkit-scrollbar{display:none}
+  #page-config .cfg-grp{display:contents}
+  #page-config .cfg-grp-h{display:none}
+  #page-config .cfg-grp ul{display:flex;flex-direction:row;flex:0 0 auto;gap:4px;padding:0;margin:0}
+  #page-config .cfg-tree li{
+    height:46px;flex:0 0 auto;padding:0 10px;margin:0;
+    border-left:none;border-bottom:2px solid transparent;border-radius:0;
+    font-size:12px;white-space:nowrap;
+  }
+  #page-config .cfg-tree li.active{border-left-color:transparent;border-bottom-color:var(--accent)}
+  #page-config .cfg-panel{padding:12px}
+  #page-config .cfg-head{padding-bottom:10px;margin-bottom:10px;gap:8px}
+  #page-config .form-grid,
+  #page-config .form-grid.st-form,
+  #page-config .modal .form-grid{
+    grid-template-columns:minmax(0,1fr);gap:2px;
+  }
+  #page-config .form-grid>label{
+    padding:8px 0 4px;font-size:12px;color:var(--txt-2);border-bottom:none;
+  }
+  #page-config .form-grid>div{padding:4px 0 8px;border-bottom:none}
+  #page-config .form-grid .tip{font-size:12px;padding-right:0}
+  /* 高级设置块的内边距 16px 会把原生下拉挤窄、长选项（如硬件加速）被省略号截断；
+     手机竖屏收到 8px，给下拉多 16px 宽度，不触及桌面/横屏。 */
+  #page-config .st-adv .sys-block-inner{padding-left:8px;padding-right:8px}
+  #page-config .chk input[type=checkbox]{
+    width:44px;height:26px;border-radius:13px;
+  }
+  #page-config .chk input[type=checkbox]::after{width:20px;height:20px;top:2px;left:2px}
+  #page-config .chk input[type=checkbox]:checked::after{left:20px}
+  #page-config .cfg-panel>.cfg-foot{
+    position:sticky;bottom:0;z-index:12;
+    margin:10px -12px -12px;padding:10px 12px calc(10px + var(--sab));
+    background:var(--panel);border-top:1px solid var(--line);
+  }
+  #page-config .cfg-foot .tb-btn{flex:1 1 0;min-height:44px}
+  #page-config .cfg-foot .tb-spacer{display:none}
+  #page-config .cf-card.fill .table-wrap{min-height:160px}
+  #page-config .table-wrap{overflow:auto;-webkit-overflow-scrolling:touch}
+  #page-config #chTable,#page-config .rs-tbl{min-width:560px}
+  #page-config #chTable th:first-child,#page-config #chTable td:first-child,
+  #page-config .rs-tbl th:first-child,#page-config .rs-tbl td:first-child{
+    position:sticky;left:0;z-index:2;background:var(--panel-2);
+  }
+  #page-config .rs-tbl td:first-child{background:var(--panel)}
+  #page-config .tbl th,#page-config .tbl td{padding:0 8px}
+  /* 真机表头重叠定点修复：table-layout:fixed 下这两列没有标宽，被分到 0px；
+     nowrap 表头溢出压到相邻列（或被 table-wrap 裁成单字）。给明确宽度并允许折行兜底。
+     560px 横滚 / 首列 sticky / 精简列开关 / 桌面与横屏均不受影响。 */
+  #chTable th:nth-child(2),#chTable td:nth-child(2),
+  .rs-tbl th:nth-child(5),.rs-tbl td:nth-child(5){width:96px}
+  #page-config #chTable th,#page-config .rs-tbl th{
+    white-space:normal;overflow-wrap:anywhere;line-height:1.3;
+  }
+  /* .rs-sub 是 nowrap，窄列里会溢出压到相邻单元格：裁剪在自身格内 */
+  #page-config .rs-tbl td{overflow:hidden;overflow-wrap:anywhere}
+
+  /* Q2：默认隐藏次要列；点「显示全部列」后恢复 */
+  .cols-toggle{display:inline-flex;align-items:center;justify-content:center;font-size:11px;padding:0 8px}
+  #chTable th:nth-child(4),#chTable td:nth-child(4),
+  #chTable th:nth-child(5),#chTable td:nth-child(5),
+  .rs-tbl th:nth-child(6),.rs-tbl td:nth-child(6),
+  .rs-tbl th:nth-child(7),.rs-tbl td:nth-child(7){display:none}
+  #chTable.wide-cols th:nth-child(4),#chTable.wide-cols td:nth-child(4),
+  #chTable.wide-cols th:nth-child(5),#chTable.wide-cols td:nth-child(5),
+  .rs-tbl.wide-cols th:nth-child(6),.rs-tbl.wide-cols td:nth-child(6),
+  .rs-tbl.wide-cols th:nth-child(7),.rs-tbl.wide-cols td:nth-child(7){display:table-cell}
+  #page-config .rs-last-mobile{
+    display:block;font-size:11px;color:var(--txt-3);line-height:1.5;margin-top:2px;
+  }
+
+  /* 录像计划：34px 一列 + 触摸提示 + 横向滚动 */
+  .sch-touch-hint{
+    display:block;margin:0 0 8px;font-size:12px;color:var(--txt-3);line-height:1.6;
+  }
+  #page-config .sch-wrap{padding:10px 8px 12px;overflow-x:auto}
+  #page-config .sch-hours,
+  #page-config .sch-grid{grid-template-columns:44px repeat(24,34px);gap:2px}
+  #page-config .sch-cell{height:32px;min-height:32px}
+  #page-config .sch-grid{touch-action:none}
+
+  /* ======================================================================
+     弹窗 / toast / 下载卡：贴底安全区
+     ====================================================================== */
+  .modal-box{
+    width:calc(100% - 12px);max-width:calc(100% - 12px);
+    max-height:calc(100vh - 24px - var(--sat) - var(--sab));
+    max-height:calc(100dvh - 24px - var(--sat) - var(--sab));
+    border-radius:10px;
+  }
+  .modal.wide .modal-box{width:calc(100% - 12px);max-width:calc(100% - 12px)}
+  .modal-head{height:48px;flex:0 0 48px}
+  .modal-body{padding:12px 12px}
+  .modal-foot{
+    position:sticky;bottom:0;z-index:2;
+    padding:10px 12px calc(10px + var(--sab));
+    background:var(--panel);flex-wrap:wrap;
+  }
+  .modal-foot .tb-btn{flex:1 1 0;min-height:44px}
+  .toast{
+    bottom:calc(20px + var(--sab));max-width:calc(100% - 24px);
+    white-space:normal;text-align:center;font-size:12px;
+  }
+  .dl-stack{left:12px;right:12px;bottom:calc(12px + var(--sab));width:auto}
+}
+
+/* ---------- 降低动效偏好 ---------- */
+@media (max-width:430px) and (orientation:portrait) and (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms !important;animation-iteration-count:1 !important;
+    transition-duration:.001ms !important;scroll-behavior:auto !important;
+  }
+}

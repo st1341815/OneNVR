@@ -1,0 +1,12 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "recordings",
+        "permission": {
+          "rw": ["nvr"]
+        }
+      }
+    ]
+  }
+}

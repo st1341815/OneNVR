@@ -1,0 +1,67 @@
+#!/bin/bash
+# 升级后调用：保持已有配置与录像数据，仅刷新桌面入口。
+# 数据库结构升级由服务首次启动时的自动迁移完成，不会丢失通道与录像索引。
+set -u
+
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
+# 先抓一份「各键默认值」，用来判断升级时某个键是否被 install_callback 打回了默认。
+__nvr_defaults_reset
+for k in $NVR_CONF_KEYS; do eval "DEF_$k=\"\${$k:-}\""; done
+
+nvr_resolve conf
+
+# 覆盖安装被 fnOS 当成全新应用时，配置目录可能被重置，或先跑 install_callback
+# 重写了 nvr.conf（所有键都写回默认值）。用 upgrade_init 留下的快照把丢失 / 被重置的键补回来：
+#   - 当前 conf 里「没有」的键 → 直接补回（原逻辑）
+#   - 当前 conf 里「有、但值正好等于默认值」且快照里是「非默认自定义值」的键
+#     → 视为升级流程把它打回了默认，用快照里的自定义值覆盖
+#       （修「升完级设置变回默认 / 单段时长从 60 变 5/30」这类回归）
+#   其余情况（升级中真正新写入的非默认值、或快照本身也是默认）一律保留当前值，不瞎覆盖。
+BACKUP="${TRIM_PKGVAR:-/tmp/nvr-var}/nvr.conf.preupgrade"
+if [ -f "$BACKUP" ]; then
+  if [ ! -f "$CONF" ]; then
+    mkdir -p "$CONF_DIR" 2>/dev/null || true
+    if cp -f "$BACKUP" "$CONF" 2>/dev/null; then
+      log "配置目录在升级中被重置，已从升级前快照恢复 nvr.conf"
+    fi
+  else
+    added=0
+    restore_list=""
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+      case "$k" in ''|'#'*) continue ;; esac
+      cur="$(grep -m1 "^${k}=" "$CONF" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+      def="$(eval "echo \"\${DEF_$k:-}\"")"
+      if [ -z "$cur" ]; then
+        # 键完全缺失 → 补回
+        printf '%s=%s\n' "$k" "$v" >> "$CONF" && added=$((added + 1))
+      elif [ "$cur" = "$def" ] && [ "$v" != "$def" ]; then
+        # 被升级流程打回默认，但快照里是自定义值 → 标记覆盖
+        restore_list="$restore_list $k"
+      fi
+    done < "$BACKUP"
+    if [ -n "$restore_list" ]; then
+      # 从当前 conf 剔除待覆盖的键，再追加快照里的自定义值
+      RESTORE_RE="^($(echo "$restore_list" | sed 's/^ //; s/ /|/g'))="
+      tmp="$CONF.tmp.$$"
+      grep -vE "$RESTORE_RE" "$CONF" > "$tmp" 2>/dev/null || true
+      for k in $restore_list; do
+        bv="$(grep -m1 "^${k}=" "$BACKUP" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+        printf '%s=%s\n' "$k" "$bv" >> "$tmp"
+      done
+      if mv -f "$tmp" "$CONF" 2>/dev/null; then
+        log "已用升级前快照恢复 $(echo $restore_list | wc -w | tr -d ' ') 项被升级流程重置回默认的配置（如单段时长 / 保留天数）"
+      else
+        rm -f "$tmp" 2>/dev/null || true
+      fi
+    fi
+    [ "$added" -gt 0 ] && log "已从升级前快照补回 $added 项缺失配置"
+    log "配置已核对：$CONF"
+  fi
+fi
+
+nvr_write_desktop_config
+
+log "升级完成。配置与录像数据已保留（含网页「存储管理」里改过的参数）。"
+log "如「打开」按钮地址未变化，请在应用中心执行一次「停止 → 启动」。"
+exit 0

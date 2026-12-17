@@ -1,0 +1,485 @@
+'use strict';
+
+/* OneNVR 自检（零依赖，Node 22 内置 test runner）
+ * 运行：node --test test/selftest.js
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const net = require('node:net');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'onenvr-selftest-'));
+process.env.NVR_DATA_DIR = tmp;
+process.env.NVR_VIDEO_DIR = path.join(tmp, 'video');
+
+const db = require('../onenvr/app/server/src/db');
+db.open(path.join(tmp, 'nvr.db'));
+
+const stats = require('../onenvr/app/server/src/sys/stats');
+const notify = require('../onenvr/app/server/src/sys/notify');
+const upstream = require('../onenvr/app/server/src/sys/upstream');
+const monitor = require('../onenvr/app/server/src/sys/monitor');
+const backup = require('../onenvr/app/server/src/sys/backup');
+const tar = require('../onenvr/app/server/src/util/tar');
+const smtp = require('../onenvr/app/server/src/util/smtp');
+
+/* ---------------------------------------------------------------- 夹具 */
+
+const H = 3600 * 1000;
+const MIN = 60 * 1000;
+
+/** 本地时间 2026-03-10 12:00:00 */
+const NOW = new Date(2026, 2, 10, 12, 0, 0).getTime();
+const D0 = new Date(2026, 2, 10, 0, 0, 0).getTime();
+
+function addChannel(idx, name, opts) {
+  const o = opts || {};
+  const r = db.get().run(
+    'INSERT INTO channels (idx,name,protocol,main_url,record_mode,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    idx, name, 'rtsp', 'rtsp://x/' + idx, o.mode || 'timed', o.enabled === false ? 0 : 1, o.created_at || D0 - 60 * 86400000, NOW
+  );
+  return r.lastId;
+}
+
+function addRec(chId, file, start, end) {
+  db.get().run('INSERT INTO recordings (channel_id,file,start_ts,end_ts,size,kind) VALUES (?,?,?,?,?,?)',
+    chId, file, start, end, 1024 * 1024, 'timed');
+}
+
+function setSetting(key, val) {
+  db.get().run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', key, JSON.stringify(val));
+}
+
+/* ---------------------------------------------------------------- 1. 统计 */
+
+test('stats: 区间合并与重叠', () => {
+  assert.deepStrictEqual(stats.mergeIntervals([[0, 10], [5, 20], [30, 40]]), [[0, 20], [30, 40]]);
+  assert.strictEqual(stats.mergeIntervals([]).length, 0);
+});
+
+test('stats: rangeBounds 四档', () => {
+  const t = stats.rangeBounds('today', NOW);
+  assert.strictEqual(t.from, D0);
+  assert.strictEqual(t.to, NOW);
+  const y = stats.rangeBounds('yesterday', NOW);
+  assert.strictEqual(y.to, D0);
+  assert.strictEqual(y.from, D0 - 86400000);
+  const d7 = stats.rangeBounds('7d', NOW);
+  assert.strictEqual(d7.from, D0 - 6 * 86400000);
+  const d30 = stats.rangeBounds('30d', NOW);
+  assert.strictEqual(d30.from, D0 - 29 * 86400000);
+});
+
+const ch1 = addChannel(1, '大门');
+const ch2 = addChannel(2, '院子');
+addChannel(3, '从未录像');
+const chOff = addChannel(4, '停用通道', { enabled: false });
+
+addRec(ch1, 'c1-a', D0, D0 + 6 * H);
+addRec(ch1, 'c1-b', D0 + 6 * H + 5 * MIN, NOW);
+addRec(ch2, 'c2-a', D0, D0 + 3 * H);
+
+test('stats: 今日概览 KPI 与通道明细', () => {
+  const recs = db.get().all('SELECT channel_id,start_ts,end_ts,size FROM recordings WHERE deleted=0');
+  const chans = db.get().all('SELECT id,idx,name,enabled,record_mode FROM channels ORDER BY idx');
+  const ov = stats.computeOverview({ channels: chans, recordings: recs, range: 'today', now: NOW });
+  assert.strictEqual(ov.channels.length, 3, '停用通道不计入');
+  const c1 = ov.channels.find((c) => c.idx === 1);
+  const c2 = ov.channels.find((c) => c.idx === 2);
+  assert.strictEqual(c1.onlineMs, (6 * H) + (NOW - (D0 + 6 * H + 5 * MIN)));
+  assert.strictEqual(c1.longestGapMs, 5 * MIN);
+  assert.strictEqual(c2.onlineMs, 3 * H);
+  assert.strictEqual(c2.longestGapMs, 9 * H);
+  assert.strictEqual(ov.kpi.files, 3);
+  assert.strictEqual(ov.kpi.longestGapMs, 12 * H, '从未录像的通道整窗都算断流');
+  assert.ok(Math.abs(ov.kpi.rate - ((c1.onlineMs + c2.onlineMs) / (3 * (NOW - D0)))) < 1e-9);
+  assert.strictEqual(ov.daily.length, 1);
+  assert.strictEqual(ov.heatmap.length, 3);
+  assert.strictEqual(ov.heatmap[0].cells.length, 24);
+  assert.ok(ov.heatmap[0].cells[0].ratio > 0.99, '第 0 小时应满覆盖');
+  assert.strictEqual(ov.heatmap[0].cells[23].ratio, 0, '未来小时无可用时长 → 0');
+});
+
+test('stats: 断流清单（48h 滚动窗，分档 + 整窗无录像）', () => {
+  const recs = db.get().all('SELECT channel_id,start_ts,end_ts,size FROM recordings WHERE deleted=0');
+  const chans = db.get().all('SELECT id,idx,name,enabled,record_mode FROM channels ORDER BY idx');
+  const hist = db.get().all('SELECT DISTINCT channel_id FROM recordings WHERE deleted=0').map((r) => r.channel_id);
+  const r = stats.computeOutages({ channels: chans, recordings: recs, historyChannelIds: hist, now: NOW, winMs: 48 * H, floorMs: 2 * MIN });
+  // 窗口头（48h 前 → 今天 0 点）没有录像，也算断流：每路一条 36h 的 gt60
+  // ch1: 5 分钟断流（le10）；ch2: 从 03:00 一路到现在（9h，gt60，ongoing）
+  const it1 = r.items.filter((x) => x.idx === 1);
+  const it2 = r.items.filter((x) => x.idx === 2);
+  assert.strictEqual(it1.length, 2);
+  assert.ok(it1.some((x) => x.bucket === 'le10' && x.durationMs === 5 * MIN && !x.ongoing));
+  assert.ok(it1.some((x) => x.bucket === 'gt60' && x.durationMs === (48 * H) - (NOW - D0)));
+  assert.strictEqual(it2.length, 2);
+  assert.ok(it2.some((x) => x.bucket === 'gt60' && x.ongoing && x.durationMs === 9 * H));
+  assert.strictEqual(r.counts.all, 4);
+  assert.strictEqual(r.counts.le10, 1);
+  assert.strictEqual(r.counts.gt60, 3);
+  assert.strictEqual(r.missing.length, 1, '从未录像的通道归 missing');
+  assert.strictEqual(r.missing[0].idx, 3);
+});
+
+test('stats: 分档边界（左开右闭）', () => {
+  assert.strictEqual(stats.bucketOf(10 * MIN), 'le10');
+  assert.strictEqual(stats.bucketOf(10 * MIN + 1), 'b10_30');
+  assert.strictEqual(stats.bucketOf(30 * MIN), 'b10_30');
+  assert.strictEqual(stats.bucketOf(60 * MIN), 'b30_60');
+  assert.strictEqual(stats.bucketOf(60 * MIN + 1), 'gt60');
+  assert.strictEqual(stats.formatDuration(3 * H + 20 * MIN), '3 小时 20 分');
+  assert.strictEqual(stats.formatDuration(45 * 1000), '45 秒');
+});
+
+/* ---------------------------------------------------------------- 2. 通知 */
+
+function startCapture() {
+  return new Promise((resolve) => {
+    const got = [];
+    const srv = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) {}
+        got.push({ url: req.url, body, headers: req.headers });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ errcode: 0, ok: true }));
+      });
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, got, url: 'http://127.0.0.1:' + srv.address().port + '/hook' }));
+  });
+}
+
+test('notify: 自动识别平台 + 请求体格式', () => {
+  assert.strictEqual(notify.detectType('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x', 'auto'), 'wecom');
+  assert.strictEqual(notify.detectType('https://oapi.dingtalk.com/robot/send?access_token=x', 'auto'), 'dingtalk');
+  assert.strictEqual(notify.detectType('https://open.feishu.cn/open-apis/bot/v2/hook/x', 'auto'), 'feishu');
+  assert.strictEqual(notify.detectType('http://10.0.0.2/hook', 'auto'), 'generic');
+  assert.deepStrictEqual(notify.buildBody('feishu', 'T', 'X'), { msg_type: 'text', content: { text: 'T\nX' } });
+  assert.deepStrictEqual(notify.buildBody('wecom', 'T', 'X'), { msgtype: 'text', text: { content: 'T\nX' } });
+  assert.strictEqual(notify.buildBody('generic', 'T', 'X').source, 'OneNVR');
+});
+
+test('notify: 旧单 Webhook 存档自动迁移为多通道', () => {
+  setSetting('alert.cfg', { enabled: true, type: 'wecom', webhook: 'http://old.example/hook', signSecret: 's3', events: { outage: true } });
+  const c = notify.readConfig();
+  assert.strictEqual(c.channels.length, 1);
+  assert.strictEqual(c.channels[0].kind, 'wecom');
+  assert.strictEqual(c.channels[0].url, 'http://old.example/hook');
+  assert.strictEqual(c.channels[0].secret, 's3');
+  assert.strictEqual(c.webhook, 'http://old.example/hook');
+  const pub = notify.toPublic();
+  assert.strictEqual(pub.webhook, 'http://old.example/hook');
+  assert.strictEqual(pub.signSecretSet, true);
+});
+
+test('notify: validateAll + 多通道推送 + 留空密钥保持不变', async () => {
+  const cap = await startCapture();
+  const r = notify.validateAll({
+    enabled: true,
+    channels: [
+      { id: 'chA', name: '通用', kind: 'generic', url: cap.url, enabled: true },
+      { id: 'chMail', name: '邮件', kind: 'email', enabled: true, email: { host: '127.0.0.1', port: 2525, secure: false, from: 'a@b.cn', to: 'x@y.cn', user: '', pass: '' } },
+    ],
+  });
+  assert.ok(r.ok, JSON.stringify(r.errors));
+  const saved = notify.current();
+  saved.channels[0].secret = 'keep-me';
+  setSetting('alert.cfg', saved);
+  // 再保存一次：界面不回显密钥 → secret 传空/缺省必须保留原值
+  const r2 = notify.validateAll({ enabled: true, channels: [
+    { id: 'chA', name: '通用', kind: 'generic', url: cap.url, enabled: true },
+    { id: 'chMail', name: '邮件', kind: 'email', enabled: false, email: { host: '127.0.0.1', port: 2525, secure: false, from: 'a@b.cn', to: 'x@y.cn' } },
+  ] });
+  assert.ok(r2.ok, JSON.stringify(r2.errors));
+  assert.strictEqual(notify.current().channels[0].secret, 'keep-me');
+
+  const p = await notify.push('outage', '【OneNVR】录像断流 · ch01 大门', '通道：ch01 大门\n已断流：9 小时', { channel: 1 });
+  assert.strictEqual(p.ok, true);
+  assert.strictEqual(p.sent, 1, '邮件通道被停用，只发通用通道');
+  assert.strictEqual(cap.got.length, 1);
+  assert.strictEqual(cap.got[0].body.title, '【OneNVR】录像断流 · ch01 大门');
+  assert.strictEqual(cap.got[0].body.source, 'OneNVR');
+
+  // 事件开关关闭 → 跳过
+  notify.validateAll({ events: { outage: false } });
+  const p2 = await notify.push('outage', 't', 'x', { channel: 1 });
+  assert.strictEqual(p2.ok, false);
+  assert.strictEqual(p2.skipped, 'kind-off');
+  notify.validateAll({ events: { outage: true } });
+
+  // 测试推送不看总开关
+  notify.validateAll({ enabled: false });
+  const t = await notify.sendTest('chA');
+  assert.strictEqual(t.ok, true, JSON.stringify(t));
+  notify.validateAll({ enabled: true });
+
+  // 校验失败要报字段
+  const bad = notify.validateAll({ channels: [{ id: 'b', kind: 'email', email: { host: '', port: 70000, from: 'bad', to: '' } }] });
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors['ch0.host'] && bad.errors['ch0.port'] && bad.errors['ch0.from'] && bad.errors['ch0.to'], JSON.stringify(bad.errors));
+
+  await new Promise((res) => cap.srv.close(res));
+});
+
+/* ---------------------------------------------------------------- 3. SMTP */
+
+test('smtp: buildMessage 生成 RFC 2047 主题 + base64 正文', () => {
+  const m = smtp.buildMessage({ from: 'a@b.cn', to: ['x@y.cn'], subject: '录像日报', text: '第一行\n第二行' }).data;
+  assert.ok(m.includes('Subject: =?UTF-8?B?'));
+  assert.ok(m.includes('Content-Transfer-Encoding: base64'));
+  assert.ok(m.includes('\r\n\r\n'));
+  const enc = /Subject: =\?UTF-8\?B\?([^?]+)\?=/.exec(m)[1];
+  assert.strictEqual(Buffer.from(enc, 'base64').toString('utf8'), '录像日报');
+  const body = m.split('\r\n\r\n')[1].replace(/\r\n/g, '');
+  assert.strictEqual(Buffer.from(body, 'base64').toString('utf8'), '第一行\r\n第二行');
+});
+
+test('smtp: 与假服务器完整对话（EHLO/AUTH LOGIN/MAIL/RCPT/DATA/QUIT）', async () => {
+  const seen = { data: '' };
+  const srv = net.createServer((sock) => {
+    let buf = '';
+    let inData = false;
+    let authStep = 0;      // 0 无 / 1 等用户名 / 2 等密码
+    sock.write('220 fake ESMTP\r\n');
+    sock.on('data', (d) => {
+      buf += d.toString('utf8');
+      for (;;) {
+        if (inData) {
+          const idx = buf.indexOf('\r\n.\r\n');
+          if (idx < 0) break;
+          seen.data += buf.slice(0, idx);
+          buf = buf.slice(idx + 5);
+          inData = false;
+          sock.write('250 queued\r\n');
+          continue;
+        }
+        const i = buf.indexOf('\r\n');
+        if (i < 0) break;
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (authStep === 1) { authStep = 2; sock.write('334 UGFzc3dvcmQ6\r\n'); continue; }
+        if (authStep === 2) { authStep = 0; sock.write('235 ok\r\n'); continue; }
+        if (/^EHLO/i.test(line)) sock.write('250-fake\r\n250-AUTH LOGIN PLAIN\r\n250 OK\r\n');
+        else if (/^AUTH LOGIN/i.test(line)) { authStep = 1; sock.write('334 VXNlcm5hbWU6\r\n'); }
+        else if (/^MAIL FROM/i.test(line)) sock.write('250 OK\r\n');
+        else if (/^RCPT TO/i.test(line)) sock.write('250 OK\r\n');
+        else if (/^DATA/i.test(line)) { inData = true; sock.write('354 go\r\n'); }
+        else if (/^QUIT/i.test(line)) { sock.write('221 bye\r\n'); sock.end(); }
+        else sock.write('250 OK\r\n');
+      }
+    });
+    sock.on('error', () => {});
+  });
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res));
+  const port = srv.address().port;
+  const r = await smtp.send({
+    host: '127.0.0.1', port, secure: false, starttls: false,
+    user: 'u@b.cn', pass: 'p w', from: 'u@b.cn', to: ['x@y.cn', 'z@y.cn'],
+    subject: 'OneNVR 测试', text: '你好\n世界', helo: 'selftest', timeoutMs: 5000,
+  });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(seen.data.includes('To: x@y.cn') && seen.data.includes('z@y.cn'));
+  assert.ok(seen.data.includes('Subject: =?UTF-8?B?'));
+  await new Promise((res) => srv.close(res));
+});
+
+/* ---------------------------------------------------------------- 4. 源端巡检 */
+
+test('upstream: deadline 单独判（过期后 status 仍是 ok）', () => {
+  const dl = '2026-03-05 08:00:00';
+  const expired = upstream.judge({ status: 'ok', version: 'v7.7', deadline: dl }, NOW, 7);
+  assert.strictEqual(expired.level, upstream.LEVEL_EXPIRED);
+  const near = upstream.judge({ status: 'ok', deadline: '2026-03-12 08:00:00' }, NOW, 7);
+  assert.strictEqual(near.level, upstream.LEVEL_EXPIRING);
+  const bad = upstream.judge({ status: 'error' }, NOW, 7);
+  assert.strictEqual(bad.level, upstream.LEVEL_BAD);
+  const ok = upstream.judge({ status: 'ok', deadline: '2026-12-31 00:00:00' }, NOW, 7);
+  assert.strictEqual(ok.level, upstream.LEVEL_OK);
+  assert.strictEqual(upstream.judge({ unreachable: true, detail: 'x' }, NOW, 7).level, upstream.LEVEL_DOWN);
+  assert.strictEqual(upstream.judgeSelf({ engine: 'running', db: true }).level, upstream.LEVEL_OK);
+  assert.strictEqual(upstream.judgeSelf({ engine: 'stopped' }).level, upstream.LEVEL_DOWN);
+});
+
+test('upstream: 地址规整（粘整条页面地址也能用到 /health）', () => {
+  assert.strictEqual(upstream.healthUrl('http://192.168.1.10:8080/cloud/#/login'), 'http://192.168.1.10:8080/health');
+  assert.strictEqual(upstream.healthUrl('https://e.example.com/health'), 'https://e.example.com/health');
+  assert.strictEqual(upstream.healthUrl('ftp://x'), '');
+  assert.strictEqual(upstream.parseDeadline('2026-11-10 19:03:18'), new Date(2026, 10, 10, 19, 3, 18).getTime());
+  assert.strictEqual(upstream.parseDeadline('2026-11-10T19:03:18+08:00'), Date.parse('2026-11-10T19:03:18+08:00'));
+});
+
+test('upstream: 状态机（等级变化即推 / 同等级按小时重推 / 恢复补一条 / 手动不动状态）', async () => {
+  const cap = await startCapture();
+  notify.validateAll({ enabled: true, channels: [{ id: 'cap', kind: 'generic', url: cap.url, enabled: true }] });
+  const cfg = { enabled: true, url: '', intervalSec: 300, expireWarnDays: 7, repeatHours: 24 };
+
+  // 自身巡检：引擎停了 → unreachable 推一条
+  let r = await upstream.runCheck(cfg, null, { now: NOW, selfHealth: () => ({ engine: 'stopped' }) });
+  assert.strictEqual(r.result.level, upstream.LEVEL_DOWN);
+  assert.strictEqual(cap.got.length, 1);
+  assert.ok(cap.got[0].body.title.includes('源端巡检'));
+
+  // 同状态 1 小时后：未到 repeatHours，不重推
+  let st = r.state;
+  r = await upstream.runCheck(cfg, st, { now: NOW + H, selfHealth: () => ({ engine: 'stopped' }) });
+  assert.strictEqual(cap.got.length, 1);
+
+  // 25 小时后：重推
+  r = await upstream.runCheck(cfg, r.state, { now: NOW + 25 * H, selfHealth: () => ({ engine: 'stopped' }) });
+  assert.strictEqual(cap.got.length, 2);
+
+  // 恢复：补一条
+  r = await upstream.runCheck(cfg, r.state, { now: NOW + 26 * H, selfHealth: () => ({ engine: 'running' }) });
+  assert.strictEqual(r.result.level, upstream.LEVEL_OK);
+  assert.strictEqual(cap.got.length, 3);
+  assert.ok(cap.got[2].body.title.includes('已恢复正常'));
+
+  // 手动巡检：返回结果但不动状态机、不推送
+  const before = JSON.stringify(r.state);
+  const m = await upstream.runCheck(cfg, r.state, { now: NOW + 27 * H, manual: true, selfHealth: () => ({ engine: 'stopped' }) });
+  assert.strictEqual(m.result.level, upstream.LEVEL_DOWN);
+  assert.strictEqual(JSON.stringify(m.state), before);
+  assert.strictEqual(cap.got.length, 3);
+
+  await new Promise((res) => cap.srv.close(res));
+});
+
+/* ---------------------------------------------------------------- 5. 监控（断流巡检 + 日报） */
+
+test('monitor: 配置校验', () => {
+  assert.strictEqual(monitor.validate({ thresholdMin: 0 }).ok, false);
+  assert.strictEqual(monitor.validate({ daily: { time: '25:99' } }).ok, false);
+  assert.strictEqual(monitor.validate({ upstream: { url: 'not-a-url' } }).ok, false);
+  const ok = monitor.validate({
+    enabled: true, thresholdMin: 30, scanIntervalSec: 60, alertRepeatMin: 240, motionSkip: true,
+    daily: { enabled: true, time: '08:00' },
+    upstream: { enabled: true, url: '', intervalSec: 300, expireWarnDays: 7, repeatHours: 24 },
+  });
+  assert.ok(ok.ok, JSON.stringify(ok.errors));
+  assert.strictEqual(monitor.readConfig().thresholdMin, 30);
+});
+
+test('monitor: 断流巡检（首推 → 沉默 → 重推 → 恢复）', async () => {
+  const cap = await startCapture();
+  notify.validateAll({ enabled: true, channels: [{ id: 'cap', kind: 'generic', url: cap.url, enabled: true }] });
+  monitor.validate({ enabled: true, thresholdMin: 30, scanIntervalSec: 60, alertRepeatMin: 240, motionSkip: true, daily: { enabled: false } });
+  db.get().run('DELETE FROM settings WHERE key=?', 'monitor.state');
+
+  // ch2 最后一段录像结束在 03:00（NOW 前 9 小时）→ 断流；ch1 录到 NOW → 正常
+  const s1 = await monitor.scan({}, { now: NOW });
+  assert.strictEqual(s1.items.length, 1, JSON.stringify(s1.items));
+  assert.strictEqual(s1.items[0].idx, 2);
+  assert.strictEqual(s1.pushed, 1);
+  assert.strictEqual(cap.got.length, 1);
+  assert.ok(cap.got[0].body.title.includes('录像断流') && cap.got[0].body.title.includes('院子'));
+
+  // 再扫一次（10 分钟后）：同通道未到重复间隔 → 不重推
+  const s2 = await monitor.scan({}, { now: NOW + 10 * MIN });
+  assert.strictEqual(s2.pushed, 0);
+  assert.strictEqual(cap.got.length, 1);
+
+  // 超过 alertRepeatMin 后重推（ch1 期间继续录像，不跟着一起变断流）
+  addRec(ch1, 'c1-c', NOW + 240 * MIN, NOW + 250 * MIN);
+  const s3 = await monitor.scan({}, { now: NOW + 250 * MIN });
+  assert.strictEqual(s3.pushed, 1);
+  assert.strictEqual(cap.got.length, 2);
+
+  // 补一段录像（恢复）→ 恢复通知
+  addRec(ch2, 'c2-b', NOW + 250 * MIN, NOW + 260 * MIN);
+  const s4 = await monitor.scan({}, { now: NOW + 260 * MIN });
+  assert.strictEqual(s4.items.length, 0);
+  assert.strictEqual(s4.recovered, 1);
+  assert.strictEqual(cap.got.length, 3);
+  assert.ok(cap.got[2].body.title.includes('录像已恢复'));
+
+  // 手动巡检：不改状态、不推送
+  const before = JSON.stringify(monitor.readState());
+  const m = await monitor.scan({}, { now: NOW + 999 * MIN, manual: true });
+  assert.strictEqual(JSON.stringify(monitor.readState()), before);
+  assert.strictEqual(cap.got.length, 3);
+  assert.strictEqual(m.manual, true);
+
+  await new Promise((res) => cap.srv.close(res));
+});
+
+test('monitor: 每日日报（昨天统计 + 到期判断 + 手动发）', async () => {
+  const cap = await startCapture();
+  notify.validateAll({ enabled: true, channels: [{ id: 'cap', kind: 'generic', url: cap.url, enabled: true }] });
+  monitor.validate({ daily: { enabled: true, time: '08:00' } });
+  db.get().run('DELETE FROM settings WHERE key=?', 'monitor.state');
+
+  const rep = monitor.buildDailyReport(NOW);
+  assert.strictEqual(rep.date, stats.dayKey(D0 - 86400000));
+  assert.ok(rep.text.includes('统计日期：' + rep.date));
+  assert.ok(rep.text.includes('通道数：3'));
+  assert.ok(rep.text.includes('ch01 大门'));
+
+  // 08:00 前不到点
+  const cfg = monitor.readConfig();
+  assert.strictEqual(monitor.isDailyDue(cfg, monitor.readState(), new Date(2026, 2, 10, 7, 59, 0).getTime()), false);
+  assert.strictEqual(monitor.isDailyDue(cfg, monitor.readState(), new Date(2026, 2, 10, 8, 0, 0).getTime()), true);
+
+  // 手动发：不看到期，也不改 lastDailyDate
+  const r = await monitor.runDaily({}, { now: NOW, manual: true });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(cap.got.length, 1);
+  assert.ok(cap.got[0].body.title.includes('录像日报'));
+  assert.strictEqual(monitor.readState().lastDailyDate, '');
+
+  // 定时到点：发完记下日期，当天不再重复
+  setSetting('monitor.cfg', Object.assign(monitor.readConfig(), { daily: { enabled: true, time: '11:00' } }));
+  const r2 = await monitor.runDaily({}, { now: NOW });
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(monitor.readState().lastDailyDate, rep.date);
+  const r3 = await monitor.runDaily({}, { now: NOW + 3600 * 1000 });
+  assert.strictEqual(r3.ok, false);
+  assert.strictEqual(r3.skipped, 'not-due');
+  assert.strictEqual(cap.got.length, 2);
+
+  await new Promise((res) => cap.srv.close(res));
+});
+
+/* ---------------------------------------------------------------- 6. 备份 */
+
+test('tar: 打包 / 解包往返', () => {
+  const buf = tar.create([
+    { name: 'a.json', data: Buffer.from('{"x":1}') },
+    { name: 'sub/dir/b.txt', data: Buffer.from('hello 世界') },
+  ]);
+  assert.strictEqual(buf.length % 512, 0);
+  const list = tar.extract(buf);
+  assert.deepStrictEqual(list.map((f) => f.name), ['a.json', 'sub/dir/b.txt']);
+  assert.strictEqual(list[0].data.toString(), '{"x":1}');
+  assert.strictEqual(list[1].data.toString(), 'hello 世界');
+});
+
+test('backup: 生成 / 列表 / 读取 / 删除（文件名防穿越）', () => {
+  const cfg = { dataDir: tmp, configFile: null, version: '2.0.0' };
+  const b = backup.create(cfg);
+  assert.ok(backup.NAME_RE.test(b.name), b.name);
+  const list = backup.list(cfg);
+  assert.ok(list.some((x) => x.name === b.name && x.size > 0));
+  const out = backup.read(cfg, b.name);
+  assert.ok(out.files['backup.json'] > 0 && out.files['settings.json'] > 0 && out.files['channels.json'] > 0);
+  assert.strictEqual(out.meta.app, 'OneNVR');
+  assert.ok(Object.prototype.hasOwnProperty.call(out.settings, 'monitor.cfg'));
+  assert.ok(out.channels.some((c) => c.idx === 1 && c.name === '大门'));
+
+  assert.strictEqual(backup.absOf(cfg, '../nvr.conf'), '');
+  assert.strictEqual(backup.absOf(cfg, 'x.tar.gz'), '');
+  assert.strictEqual(backup.remove(cfg, b.name), true);
+  assert.ok(!backup.list(cfg).some((x) => x.name === b.name));
+});
+
+/* ---------------------------------------------------------------- 收尾 */
+
+test('cleanup', () => {
+  try { db.get().close(); } catch (_) {}
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+});

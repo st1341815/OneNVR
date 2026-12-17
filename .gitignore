@@ -1,0 +1,15 @@
+# 构建产物
+dist/
+*.fpk
+onenvr/*.fpk
+
+# 运行时二进制（从线上机拷，不入库；build.sh 会校验 sha256）
+onenvr/app/server/media/ffmpeg
+onenvr/app/server/media/mediamtx
+
+# 临时
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+tmp/

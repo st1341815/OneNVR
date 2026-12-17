@@ -1,0 +1,464 @@
+/* ============================================================
+   登录层 / 真实数据补充样式
+   —— 与 styles.css 的固件深色风格保持一致
+   ============================================================ */
+
+.login-layer{
+  position:fixed;
+  inset:0;
+  z-index:900;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  background:
+    radial-gradient(1200px 600px at 20% 10%, #12233a 0%, transparent 60%),
+    radial-gradient(900px 500px at 85% 90%, #10202f 0%, transparent 55%),
+    var(--bg);
+  transition:opacity .28s ease, visibility .28s;
+}
+.login-layer.hide{opacity:0;visibility:hidden;pointer-events:none}
+
+.login-card{
+  display:flex;
+  width:880px;
+  max-width:94vw;
+  min-height:440px;
+  border:1px solid var(--line-2);
+  border-radius:4px;
+  overflow:hidden;
+  background:var(--panel);
+  box-shadow:0 24px 80px rgba(0,0,0,.55);
+}
+
+.login-brand{
+  width:400px;
+  padding:44px 38px;
+  background:
+    linear-gradient(160deg, #16283f 0%, #101a27 55%, #0d1520 100%);
+  border-right:1px solid var(--line);
+  position:relative;
+  display:flex;
+  flex-direction:column;
+}
+.login-brand::after{
+  content:"";
+  position:absolute;
+  left:0; right:0; bottom:0;
+  height:2px;
+  background:linear-gradient(90deg, var(--accent), transparent 70%);
+}
+.lg-logo{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:52px; height:52px;
+  border-radius:3px;
+  background:linear-gradient(180deg,#2b6fc4,#1b4e93);
+  color:#eaf3ff;
+  font-size:15px;
+  font-weight:700;
+  letter-spacing:1px;
+  box-shadow:0 4px 16px rgba(47,143,245,.35);
+}
+.login-brand h1{
+  margin-top:22px;
+  font-size:22px;
+  font-weight:600;
+  letter-spacing:1px;
+  color:#e8eef7;
+}
+.lg-sub{
+  margin-top:6px;
+  font-size:11px;
+  letter-spacing:2px;
+  text-transform:uppercase;
+  color:var(--txt-3);
+}
+.lg-points{
+  margin-top:auto;
+  padding-top:24px;
+  list-style:none;
+}
+.lg-points li{
+  position:relative;
+  padding-left:16px;
+  margin-bottom:10px;
+  font-size:12px;
+  color:var(--txt-2);
+  line-height:1.6;
+}
+.lg-points li::before{
+  content:"";
+  position:absolute;
+  left:0; top:8px;
+  width:5px; height:5px;
+  border-radius:50%;
+  background:var(--accent);
+  opacity:.8;
+}
+
+.login-form{
+  flex:1;
+  padding:52px 44px;
+  display:flex;
+  flex-direction:column;
+}
+.login-form h2{
+  font-size:16px;
+  font-weight:600;
+  letter-spacing:.5px;
+  margin-bottom:26px;
+  color:#e2e9f3;
+}
+.lg-field{margin-bottom:16px}
+.lg-field label{
+  display:block;
+  margin-bottom:7px;
+  font-size:12px;
+  color:var(--txt-2);
+}
+.lg-field input{
+  width:100%;
+  height:38px;
+  padding:0 12px;
+  background:var(--bg-2);
+  border:1px solid var(--line-2);
+  border-radius:3px;
+  color:var(--txt);
+  font-size:13px;
+  transition:border-color .15s, box-shadow .15s;
+}
+.lg-field input:focus{
+  border-color:var(--accent);
+  box-shadow:0 0 0 2px rgba(47,143,245,.15);
+}
+.lg-field input::placeholder{color:var(--txt-3)}
+
+.lg-err{
+  min-height:18px;
+  margin:2px 0 10px;
+  font-size:12px;
+  color:var(--danger);
+  line-height:1.4;
+}
+.lg-btn{
+  height:40px;
+  width:100%;
+  border-radius:3px;
+  background:linear-gradient(180deg,#2f8ff5,#1f6fd0);
+  color:#fff;
+  font-size:14px;
+  letter-spacing:4px;
+  transition:filter .15s;
+}
+.lg-btn:hover{filter:brightness(1.08)}
+.lg-btn:disabled{opacity:.6;cursor:not-allowed}
+.lg-foot{
+  margin-top:auto;
+  padding-top:22px;
+  font-size:11px;
+  color:var(--txt-3);
+  line-height:1.6;
+}
+.login-form[hidden]{display:none}
+.lg-link{
+  display:block;margin-top:8px;padding:0;border:0;background:none;
+  color:var(--accent);font-size:11.5px;cursor:pointer;text-align:left;
+}
+.lg-link:hover{text-decoration:underline}
+.lg-note{
+  font-size:12px;line-height:1.7;color:var(--txt-2);
+  background:var(--bg-2);border:1px solid var(--line);
+  border-radius:3px;padding:10px 12px;margin:-8px 0 20px;
+}
+.recovery-code{
+  font-family:var(--mono,consolas,monospace);font-size:18px;letter-spacing:2px;
+  color:var(--accent);background:var(--bg-2);border:1px dashed var(--line-2);
+  border-radius:3px;padding:14px;text-align:center;word-break:break-all;margin:8px 0;
+}
+
+/* ============ 顶栏徽标状态 ============ */
+.demo-badge[data-state="ok"]{color:var(--ok);border-color:rgba(37,181,106,.4);background:rgba(37,181,106,.08)}
+.demo-badge[data-state="warn"]{color:var(--warn);border-color:rgba(231,154,43,.4);background:rgba(231,154,43,.08)}
+.demo-badge[data-state="bad"]{color:var(--danger);border-color:rgba(224,75,79,.4);background:rgba(224,75,79,.08)}
+
+/* ============ 实况视频层 ============ */
+.cell video{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:contain;
+  background:#000;
+  z-index:1;
+}
+.cell .cell-ph{
+  position:absolute;
+  inset:0;
+  z-index:1;
+  background-size:cover;
+  background-position:center;
+  opacity:.55;
+}
+.cell .cell-msg{
+  position:absolute;
+  inset:0;
+  z-index:2;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-direction:column;
+  gap:6px;
+  font-size:12px;
+  color:var(--txt-3);
+  background:rgba(6,10,15,.55);
+}
+.cell .cell-msg b{font-size:13px;font-weight:500;color:var(--txt-2)}
+.cell .cell-spin{
+  width:22px;height:22px;
+  border-radius:50%;
+  border:2px solid rgba(47,143,245,.25);
+  border-top-color:var(--accent);
+  animation:nvr-spin .8s linear infinite;
+}
+@keyframes nvr-spin{to{transform:rotate(360deg)}}
+
+.cell .osd{z-index:3}
+
+/* ============ 表单弹窗 ============ */
+/* 标签一律靠左，与分组标题落在同一条左轨上；右列控件从同一竖线起，形成两条清晰的轨道 */
+.frm{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px 16px;align-items:start}
+.frm > label{
+  font-size:12px;color:var(--txt-2);text-align:left;
+  line-height:32px;                 /* 与 32px 输入框同高，文字垂直居中 */
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.frm .chk{min-height:32px}          /* 复选框行与输入框同高，标签才不会上下错位 */
+.frm input[type=text],.frm input[type=password],.frm input[type=number],.frm select,.frm input[type=url]{
+  height:32px;
+  padding:0 10px;
+  background:var(--bg-2);
+  border:1px solid var(--line-2);
+  border-radius:3px;
+  color:var(--txt);
+  width:100%;
+}
+.frm input::placeholder{color:#4d5b6c}
+.frm input:focus,.frm select:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(47,143,245,.13);outline:none}
+.frm .full{grid-column:1 / -1}
+.frm .hint{grid-column:2;font-size:11px;color:var(--txt-3);margin-top:-4px}
+.frm .ferr{grid-column:2;font-size:11px;color:var(--danger)}
+.frm input.bad{border-color:var(--danger)}
+.test-line{display:flex;gap:8px;align-items:center}
+.test-line input{flex:1}
+.test-out{grid-column:1 / -1;font-size:12px;padding:8px 10px;border-radius:3px;background:var(--bg-2);border:1px solid var(--line);color:var(--txt-2);display:none}
+.test-out.show{display:block}
+.test-out.ok{border-color:rgba(37,181,106,.45);color:#8be3b4}
+.test-out.bad{border-color:rgba(224,75,79,.45);color:#f0a3a5}
+
+/* 表格状态点 */
+.tbl .st{display:inline-flex;align-items:center;gap:5px}
+.tbl .st i{width:6px;height:6px;border-radius:50%;background:var(--txt-3)}
+.tbl .st.on i{background:var(--ok);box-shadow:0 0 6px rgba(37,181,106,.8)}
+.tbl .st.off i{background:var(--danger)}
+
+.tbl .row-act{display:flex;gap:6px}
+.tbl .row-act button{
+  padding:2px 8px;
+  border:1px solid var(--line-2);
+  border-radius:2px;
+  color:var(--txt-2);
+  font-size:11px;
+}
+.tbl .row-act button:hover{border-color:var(--accent);color:var(--accent)}
+.tbl .row-act button.del:hover{border-color:var(--danger);color:var(--danger)}
+
+.empty-row td{text-align:center;color:var(--txt-3);padding:26px 0 !important}
+
+/* 离线时保留最后画面作为底图，避免大片纯黑 */
+.cell .offline-mask{background:rgba(11,16,23,.78)}
+.cell{background-size:cover;background-position:center;background-repeat:no-repeat}
+
+/* 回放时间轴空状态 */
+.tl-empty{
+  position:absolute;
+  left:0;right:0;top:50%;
+  transform:translateY(-50%);
+  text-align:center;
+  font-size:12px;
+  color:var(--txt-3);
+  pointer-events:none;
+}
+
+/* 回放视频层 */
+.pb-surface video{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:contain;
+  background:#000;
+  z-index:1;
+  display:none;
+}
+.pb-surface .pb-empty{z-index:2}
+.pb-surface .osd{z-index:3}
+.pb-surface .pb-badge{z-index:4}
+
+/* 回放主画面容器：单路时铺满，多路时变成网格里的一格 */
+.pb-slot{position:absolute;inset:0;overflow:hidden;background:#000}
+.pb-extras{display:none}
+.pb-surface.multi{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:6px;padding:6px}
+.pb-surface.multi .pb-slot{position:relative;inset:auto;border-radius:6px}
+/* display:contents 让附加画面直接参与外层网格，不用额外的定位计算 */
+.pb-surface.multi .pb-extras{display:contents}
+.pb-surface.multi.n2{grid-template-rows:1fr}
+.pb-surface.multi .pb-badge{left:auto;right:10px;bottom:auto;top:10px}
+.pb-cell{position:relative;overflow:hidden;background:#000;border-radius:6px;border:1px solid #1b2534}
+.pb-cell video{display:block}
+.pb-cell .cell-name{
+  position:absolute;left:8px;bottom:6px;z-index:3;
+  font-size:11px;color:#dbe7f4;text-shadow:0 1px 3px rgba(0,0,0,.9);
+}
+.pb-cell .cell-empty{
+  position:absolute;inset:0;display:grid;place-items:center;
+  font-size:11.5px;color:var(--txt-3);text-align:center;padding:8px;
+}
+.pb-cell .cell-off{position:absolute;inset:0;display:grid;place-items:center;font-size:11.5px;color:#8c9aab}
+/* 三路回放时的空格占位：别让人以为是画面没出来 */
+.pb-cell.blank{background:#0b1119;border-style:dashed;border-color:#1e2a3a}
+
+/* 时间轴上的超短片段也要看得见 */
+.tl-track .seg{min-width:3px}
+
+/* 多轨时间轴：.tl-track 原本是 absolute inset:0（单轨时代），多路回放时全部重叠，
+   这里让容器用竖向 flex 把 N 条轨道等分 */
+.tl-tracks{position:absolute;inset:0;display:flex;flex-direction:column;gap:3px}
+.tl-tracks .tl-track{position:relative;inset:auto;flex:1 1 0;min-height:9px}
+
+/* ---------- 添加网络摄像机（ONVIF 扫描） ---------- */
+.scan-form{max-width:none;margin-bottom:2px}
+.scan-form > input{max-width:none}
+.scan-tip{
+  font-size:11.5px;line-height:1.75;color:var(--txt-3);
+  margin:10px 0 12px;
+}
+.scan-status{
+  font-size:12px;color:#9fb0c4;margin:-2px 0 10px;min-height:17px;line-height:1.6;
+}
+/* 连通性自检属于排障工具，默认折叠，不占普通用户的版面 */
+.scan-adv{margin-top:14px;padding-top:11px;border-top:1px solid var(--line)}
+.scan-adv > summary{
+  cursor:pointer;list-style:none;font-size:12px;color:var(--txt-2);
+  display:flex;align-items:center;gap:7px;
+}
+.scan-adv > summary::-webkit-details-marker{display:none}
+.scan-adv > summary::before{
+  content:'▸';font-size:12px;line-height:1;color:var(--txt-3);transition:transform .18s;
+}
+.scan-adv[open] > summary::before{transform:rotate(90deg)}
+.scan-adv > summary:hover{color:#e7eef8}
+.scan-adv .scan-tip{margin:9px 0 8px}
+.scan-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.scan-main b{
+  font-weight:500;color:#dbe6f2;font-size:12.5px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.scan-main em{
+  font-style:normal;font-size:11px;color:var(--txt-3);
+  font-variant-numeric:tabular-nums;
+}
+.scan-empty{
+  padding:26px 0;text-align:center;font-size:12px;color:var(--txt-3);
+  border:1px dashed var(--line);border-radius:5px;
+}
+.scan-list{max-height:286px;overflow-y:auto}
+
+/* ============================================================
+   移动端适配（手机 / 窄屏）
+   —— 本文件在 styles.css 之后加载，同特异性下会覆盖前者，
+      因此登录页与弹窗表单的窄屏规则必须写在这里才生效。
+   ============================================================ */
+
+@media (max-width:820px){
+
+  /* ---------- 登录页：双栏改为上下单栏，铺满全屏 ---------- */
+  .login-layer{
+    padding:0;
+    align-items:stretch;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+  }
+  .login-card{
+    flex-direction:column;
+    width:100%;
+    max-width:100%;
+    min-height:100vh;
+    min-height:100dvh;
+    border:none;
+    border-radius:0;
+    box-shadow:none;
+    justify-content:center;
+  }
+  .login-brand{
+    width:100%;
+    padding:32px 24px 4px;
+    border-right:none;
+    background:transparent;
+  }
+  .login-brand::after{display:none}
+  .lg-logo{width:44px;height:44px;font-size:13px}
+  .login-brand h1{margin-top:16px;font-size:19px}
+  .lg-sub{margin-top:5px;font-size:10px}
+  /* 卖点列表在手机上只会把登录表单推到屏幕外，隐藏 */
+  .lg-points{display:none}
+
+  .login-form{
+    padding:22px 24px 40px;
+    flex:0 0 auto;
+  }
+  .login-form h2{font-size:15px;margin-bottom:18px}
+  .lg-field{margin-bottom:14px}
+  .lg-field input{height:42px;font-size:16px} /* iOS 不放大 */
+  .lg-btn{height:44px;font-size:15px}
+  .lg-foot{font-size:11.5px;margin-top:16px}
+  .recovery-code{font-size:12px;word-break:break-all}
+  .demo-badge{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* ---------- 弹窗表单 .frm：标签列收窄，继续保持靠左 ---------- */
+  .frm{grid-template-columns:76px minmax(0,1fr);gap:9px 10px}
+  .frm > label{text-align:left;font-size:11.5px;line-height:38px}
+  .frm .chk{min-height:38px}
+  .frm input[type=text],
+  .frm input[type=password],
+  .frm input[type=number],
+  .frm input[type=url],
+  .frm select{
+    height:38px;
+    font-size:16px; /* iOS 不放大 */
+    max-width:100%;
+  }
+  .frm .hint,.frm .ferr{grid-column:1 / -1;margin-top:2px}
+  .test-line{flex-wrap:wrap}
+  .test-line input{flex:1 1 100%}
+  .test-line .tb-btn{flex:0 0 auto}
+  .test-out{font-size:11.5px}
+
+  /* 手机竖屏：多路回放纵向堆叠。横排会把 16:9 画面挤成两条窄缝，上下黑边比画面还高 */
+  .pb-surface.multi{grid-template-columns:1fr;grid-template-rows:none;grid-auto-rows:1fr}
+  .pb-surface.multi.n2{grid-template-rows:none}
+  /* 画面内时间与工具栏大字重复，窄屏上还会和右上角「回放」徽章压在一起 */
+  #page-playback .osd-time{display:none}
+
+  /* 实况单元格上的信息在手机上缩小，避免遮挡画面 */
+  .cell .osd-name{font-size:11px}
+  .cell .cell-msg b{font-size:12px}
+  .cell .cell-msg span{font-size:11px}
+  .cell .cell-acts .tb-btn{font-size:11px;padding:5px 9px}
+}
+
+@media (max-width:420px){
+  .login-brand{padding:26px 20px 2px}
+  .login-form{padding:18px 20px 32px}
+  .frm{grid-template-columns:70px minmax(0,1fr);gap:8px}
+}

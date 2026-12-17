@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>OneNVR</title>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="shortcut icon" type="image/png" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="app-shell.css">
+<link rel="stylesheet" href="cfg-v2.css">
+<link rel="stylesheet" href="cfg-mode.css">
+<link rel="stylesheet" href="pb-v2.css">
+<link rel="stylesheet" href="mobile-portrait.css">
+<link rel="stylesheet" href="monitor.css">
+</head>
+<body>
+
+<!-- 配置区侧栏图标（描边 24×24，只在 #page-config 内使用） -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="ci-cam" viewBox="0 0 24 24"><rect x="2.5" y="7" width="12.5" height="10" rx="2"/><path d="M15 11l6-3v8l-6-3"/></symbol>
+  <symbol id="ci-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.2"/></symbol>
+  <symbol id="ci-cal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9.5h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="ci-disk" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="ci-net" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 2.6 14.6 0 17M12 3.5c-2.6 2.4-2.6 14.6 0 17"/></symbol>
+  <symbol id="ci-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.6"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol>
+  <symbol id="ci-bell" viewBox="0 0 24 24"><path d="M6 9.5a6 6 0 0112 0c0 4.6 1.8 5.9 1.8 5.9H4.2S6 14.1 6 9.5z"/><path d="M10 18.6a2.2 2.2 0 004 0"/></symbol>
+  <symbol id="ci-users" viewBox="0 0 24 24"><circle cx="9" cy="8.4" r="3.4"/><path d="M3 20c0-3.4 2.7-5.6 6-5.6s6 2.2 6 5.6"/><path d="M16.4 6.1a3.1 3.1 0 010 6.1M17.8 14.9c2 .8 3.4 2.5 3.4 5.1"/></symbol>
+  <symbol id="ci-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11.2v5.4M12 7.9v.01"/></symbol>
+  <symbol id="ci-refresh" viewBox="0 0 24 24"><path d="M20.2 12a8.2 8.2 0 11-2.5-5.9"/><path d="M20.4 3.8v5h-5"/></symbol>
+  <symbol id="ci-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ci-dir" viewBox="0 0 24 24"><path d="M3 7.6h6.2l1.9 2H21V19a1.6 1.6 0 01-1.6 1.6H4.6A1.6 1.6 0 013 19V7.6z"/></symbol>
+  <symbol id="ci-shield" viewBox="0 0 24 24"><path d="M12 3.2l7.4 3v5.9c0 4.4-3 8.2-7.4 9.4-4.4-1.2-7.4-5-7.4-9.4V6.2l7.4-3z"/><path d="M9 12l2.1 2.1 4-4.2"/></symbol>
+  <symbol id="ci-spark" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"/></symbol>
+  <symbol id="ci-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.2 6h.01M3.2 12h.01M3.2 18h.01"/></symbol>
+  <symbol id="ci-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/></symbol>
+  <symbol id="ci-expand" viewBox="0 0 24 24"><path d="M9.5 4.5H4.5v5M14.5 4.5h5v5M19.5 14.5v5h-5M9.5 19.5h-5v-5"/></symbol>
+  <symbol id="ci-compress" viewBox="0 0 24 24"><path d="M4.5 9.5h5v-5M19.5 9.5h-5v-5M14.5 19.5v-5h5M9.5 19.5v-5h-5"/></symbol>
+  <symbol id="ci-sound" viewBox="0 0 24 24"><path d="M4 9.4h3.3L12 5.5v13l-4.7-3.9H4z"/><path d="M15.6 8.8a4.4 4.4 0 0 1 0 6.4"/><path d="M18.2 6.4a8 8 0 0 1 0 11.2"/></symbol>
+  <symbol id="ci-mute" viewBox="0 0 24 24"><path d="M4 9.4h3.3L12 5.5v13l-4.7-3.9H4z"/><path d="M15.8 9.6l5 4.8M20.8 9.6l-5 4.8"/></symbol>
+</svg>
+
+<!-- ================= 登录 ================= -->
+<div class="login-layer" id="loginLayer">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="lg-logo">NVR</div>
+      <h1>OneNVR</h1>
+      <p class="lg-sub">Network Video Recorder</p>
+      <ul class="lg-points">
+        <li>多路网络摄像机接入与集中管理</li>
+        <li>7×24 定时录像 · 事件录像 · 按需回放</li>
+        <li>本地存储 · 单端口部署 · 数据不出内网</li>
+      </ul>
+    </div>
+    <form class="login-form" id="loginForm" autocomplete="on">
+      <h2>账号登录</h2>
+      <div class="lg-field">
+        <label for="loginUser">用户名</label>
+        <input id="loginUser" name="username" type="text" autocomplete="username" spellcheck="false" placeholder="admin">
+      </div>
+      <div class="lg-field">
+        <label for="loginPass">密码</label>
+        <input id="loginPass" name="password" type="password" autocomplete="current-password" placeholder="请输入密码">
+      </div>
+      <div class="lg-err" id="loginErr"></div>
+      <button class="lg-btn" id="loginBtn" type="submit">登 录</button>
+      <div class="lg-foot">
+        <span id="loginHint">首次登录请使用安装向导中设置的密码</span>
+        <button type="button" class="lg-link" id="lgForgot">忘记密码？使用恢复码找回</button>
+      </div>
+    </form>
+
+    <!-- 离线找回：无需联网、无需命令行，凭安装时生成的恢复码重置管理员密码 -->
+    <form class="login-form" id="recoverForm" hidden>
+      <h2>找回管理员密码</h2>
+      <div class="lg-note">输入安装时生成的离线恢复码即可重置管理员密码。恢复码可在「配置 → 用户管理 → 离线找回密码」中查看或重新生成。</div>
+      <div class="lg-field">
+        <label for="rcCode">离线恢复码</label>
+        <input id="rcCode" type="text" spellcheck="false" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+      </div>
+      <div class="lg-field">
+        <label for="rcNew">新密码</label>
+        <input id="rcNew" type="password" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
+      </div>
+      <div class="lg-field">
+        <label for="rcNew2">确认新密码</label>
+        <input id="rcNew2" type="password" autocomplete="new-password" placeholder="再输入一次">
+      </div>
+      <div class="lg-err" id="rcErr"></div>
+      <button class="lg-btn" id="rcBtn" type="submit">重置密码</button>
+      <div class="lg-foot">
+        <span>重置后请用新密码登录；恢复码不会改变。</span>
+        <button type="button" class="lg-link" id="rcBack">返回登录</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">NVR</span>
+    <span class="brand-txt">
+      <b>OneNVR</b>
+      <i>正在读取本机信息…</i>
+    </span>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-page="live">实况</button>
+    <button class="tab" data-page="playback">回放</button>
+    <button class="tab" data-page="config">配置</button>
+    <button class="tab" data-page="events">事件</button>
+    <button class="tab" data-page="monitor">监控</button>
+  </nav>
+
+  <div class="top-right">
+    <span class="demo-badge" id="engineBadge">连接中</span>
+    <span class="clock" id="clock">--:--:--</span>
+    <span class="sep"></span>
+    <span class="user" id="userBox"><b>--</b><em>--</em></span>
+  </div>
+</header>
+
+<main>
+
+  <!-- ================= 实况 ================= -->
+  <section class="page active" id="page-live">
+    <aside class="side">
+      <div class="side-head">
+        <span>通道列表</span>
+        <span class="side-meta" id="liveMeta">--</span>
+      </div>
+      <div class="tree" id="liveTree"></div>
+      <div class="side-foot">
+        <button class="mini-btn" id="btnExpandAll">全部展开</button>
+        <button class="mini-btn" id="btnCollapseAll">全部折叠</button>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <div class="viewer">
+        <div class="grid layout-4" id="liveGrid"></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="tb-group" id="layoutBtns"></div>
+        <span class="tb-divider"></span>
+        <div class="tb-group">
+          <label class="tb-field">码流
+            <select id="selStream"><option>主码流</option><option>子码流</option></select>
+          </label>
+        </div>
+        <span class="tb-divider"></span>
+        <div class="tb-group">
+          <button class="tb-btn" id="btnPlayAll">全部播放</button>
+          <button class="tb-btn" id="btnStopAll">全部停止</button>
+        </div>
+        <div class="tb-spacer"></div>
+        <div class="tb-group" id="osdToggles">
+          <button class="tb-btn" data-osd="name" title="显示/隐藏 NVR 叠加的通道名称（摄像机自身 OSD 名称需在摄像机网页关闭）">名称</button>
+          <button class="tb-btn" data-osd="time" title="显示/隐藏 NVR 叠加的时间戳（摄像机 OSD 时间需在摄像机网页关闭）">时间</button>
+        </div>
+        <div class="tb-group">
+          <button class="tb-btn" id="btnPtz">云台</button>
+          <button class="tb-btn" id="btnSnapshot">抓图</button>
+          <button class="tb-btn" id="btnManualRec">手动录像</button>
+          <button class="tb-btn" id="btnSound" title="开启声音（多画面时只放选中那一路）" aria-label="开启声音" aria-pressed="false">声音</button>
+          <button class="tb-btn" id="btnFullscreen">全屏</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 回放 ================= -->
+  <section class="page" id="page-playback">
+    <aside class="side">
+      <div class="side-head">
+        <span>回放通道<span class="side-hint q-tip">点通道可多选，最多 4 路同屏</span></span>
+        <span class="side-meta" id="pbMeta">—</span>
+      </div>
+      <div class="pb-search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.4 15.4L21 21"/></svg>
+        <input type="search" id="pbSearch" placeholder="搜索通道名 / 编号" spellcheck="false" autocomplete="off" aria-label="搜索回放通道">
+      </div>
+      <div class="tree" id="pbTree"></div>
+      <!-- 回放月历：有录像的日期高亮，点一下直接跳到那天。
+           标题行可点：收起后仍显示当前所选日期，展开/收起状态本地记住。 -->
+      <div class="pb-cal" id="pbCal">
+        <button class="cal-fold" id="calFold" type="button" aria-expanded="true" aria-controls="calBody"
+          title="展开 / 收起日期">
+          <svg class="cal-fold-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ci-cal"/></svg>
+          <span class="cal-fold-t">录像日期</span>
+          <span class="cal-fold-cur" id="calFoldCur">—</span>
+          <svg class="cal-fold-ar" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div class="cal-body" id="calBody"></div>
+        <button class="cal-drawer-x" id="calDrawerX" type="button" aria-label="关闭月历">&#10005;</button>
+      </div>
+      <div class="side-foot">
+        <label class="mini-field">类型
+          <select id="selRecordType">
+            <option value="all">全部录像</option>
+            <option value="timed">仅定时录像</option>
+            <option value="motion">仅事件录像</option>
+          </select>
+        </label>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <!-- 手机竖屏周日期条：7 格常驻 + 整周平移 + 透明原生日期输入 + 月历抽屉入口。
+           桌面端整条隐藏，原有控制条完全保留，保证 ≥821px 布局逐像素不变。 -->
+      <div class="pb-week" id="pbWeek" role="group" aria-label="回放日期（本周七天）">
+        <button class="pbw-nav" id="pbwPrev" type="button" aria-label="上一周">&#8249;</button>
+        <div class="pbw-days" id="pbwDays">
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+          <button class="pbw-day" type="button" disabled></button>
+        </div>
+        <button class="pbw-nav" id="pbwNext" type="button" aria-label="下一周">&#8250;</button>
+        <span class="pbw-cur" id="pbwCur">—</span>
+        <button class="pbw-cal" id="calFoldMobile" type="button" aria-label="打开月历" aria-controls="calBody" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ci-cal"/></svg>
+        </button>
+        <!-- 16px 防 iOS 聚焦缩放；透明覆盖层负责唤起系统日期选择器 -->
+        <input type="date" id="pbDate" aria-label="回放日期（选择任意日期）">
+      </div>
+      <!-- 标题行：正在看哪一路、什么编码、是否静音，不压在画面上 -->
+      <div class="pb-head">
+        <div class="pbh-name">
+          <b id="pbHeadName">未选择通道</b>
+          <span class="pbh-no" id="pbHeadNo"></span>
+        </div>
+        <div class="pbh-tags">
+          <span class="pb-tag state" id="pbHeadState">已暂停</span>
+          <span class="pb-tag" id="pbHeadCodec">—</span>
+          <button class="pb-tag pb-snd" id="pbMute" title="声音：关闭（点击开启）" aria-pressed="false">
+            <svg class="ic-off" viewBox="0 0 24 24"><use href="#ci-mute"/></svg>
+            <svg class="ic-on" viewBox="0 0 24 24"><use href="#ci-sound"/></svg>
+            <span id="pbMuteTxt">静音</span>
+          </button>
+          <button class="tb-btn icon pbh-fs" id="pbFs" title="全屏（F 或双击画面）" aria-label="全屏">
+            <svg class="fs-in" viewBox="0 0 24 24"><use href="#ci-expand"/></svg>
+            <svg class="fs-out" viewBox="0 0 24 24"><use href="#ci-compress"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="viewer pb-viewer">
+        <div class="pb-surface" id="pbSurface">
+          <div class="pb-slot" id="pbSlotMain">
+            <!-- 默认静音起步：浏览器不允许「有声自动播放」，保留 muted 属性才不会被拦。
+                 用户点播放键或音箱键时由 JS 解除（那一下点击本身就是所需的用户手势）。
+                 录像侧自 0.3.49 起音轨统一转 AAC，浏览器可以直接解码播放。 -->
+            <video id="pbVideo" playsinline preload="auto" muted></video>
+            <!-- H.265 录像段转码后走 HLS，需要第二个 video 给 hls.js 挂载 -->
+            <video id="pbTcVideo" playsinline autoplay muted style="display:none"></video>
+            <div class="osd">
+              <span class="osd-name" id="pbOsdName"></span>
+              <span class="osd-time" id="pbOsdTime"></span>
+            </div>
+          </div>
+          <div class="pb-extras" id="pbExtras"></div>
+          <div class="pb-codec-tip" id="pbCodecTip" hidden></div>
+          <div class="pb-empty" id="pbEmpty">请选择左侧通道查看回放</div>
+          <div class="pb-badge" id="pbBadge">回放</div>
+          <div class="pb-spec" id="pbSpec"></div>
+        </div>
+      </div>
+
+      <div class="pb-controls">
+        <!-- ① 走日：换天比什么都常用，单独成组 -->
+        <div class="pbc pbc-date">
+          <button class="tb-btn icon" id="btnPrevDay" title="前一天" aria-label="前一天">
+            <svg width="14" height="14" viewBox="0 0 14 14"><rect x="1" y="2" width="2" height="10" fill="currentColor"/><path d="M13 2 L5 7 L13 12 Z" fill="currentColor"/></svg>
+          </button>
+          <span class="pbc-datebox">
+            <input type="date" id="pbDateDesktop" aria-label="回放日期">
+          </span>
+          <button class="tb-btn icon" id="btnNextDay" title="后一天" aria-label="后一天">
+            <svg width="14" height="14" viewBox="0 0 14 14"><rect x="11" y="2" width="2" height="10" fill="currentColor"/><path d="M1 2 L9 7 L1 12 Z" fill="currentColor"/></svg>
+          </button>
+        </div>
+        <!-- ② 时间码：等宽大字，扫一眼就知道停在哪一秒 -->
+        <div class="pbc pbc-time"><span class="pb-time" id="pbTime">10:32:00</span></div>
+        <!-- ③ 走带：居中，播放键是整页唯一的实心主色 -->
+        <div class="pbc pbc-trans">
+          <button class="tb-btn" id="btnPrevSeg" title="跳到上一段开头（快捷键 [）" aria-label="上一段">
+            <svg width="11" height="11" viewBox="0 0 14 14" style="margin-right:4px"><path d="M11 2.5L4 7l7 4.5z" fill="currentColor"/></svg><span class="tx">上一段</span>
+          </button>
+          <span class="pb-step">
+            <button class="tb-btn icon" id="btnStepBack" title="按选定粒度后退（←）" aria-label="按选定粒度后退">&#8249;</button>
+            <select id="selStep" title="跳转粒度">
+              <option value="5">5 秒</option>
+              <option value="15">15 秒</option>
+              <option value="30">30 秒</option>
+              <option value="60">1 分钟</option>
+              <option value="300">5 分钟</option>
+              <option value="900">15 分钟</option>
+              <option value="3600">1 小时</option>
+            </select>
+            <button class="tb-btn icon" id="btnStepFwd" title="按选定粒度前进（→）" aria-label="按选定粒度前进">&#8250;</button>
+          </span>
+          <button class="tb-btn icon play" id="btnPlay" title="播放 / 暂停（空格）" aria-label="播放或暂停">
+            <svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 2 L12 7 L3 12 Z" fill="currentColor"/></svg>
+          </button>
+          <button class="tb-btn icon" id="btnFrame" title="逐帧前进（. 键）" aria-label="逐帧前进">
+            <svg width="14" height="14" viewBox="0 0 14 14"><rect x="2" y="3" width="1.6" height="8" fill="currentColor"/><path d="M4.6 2.6 L11.6 7 L4.6 11.4 Z" fill="currentColor"/></svg>
+          </button>
+          <button class="tb-btn" id="btnNextSeg" title="跳到下一段开头（快捷键 ]）" aria-label="下一段">
+            <span class="tx">下一段</span><svg width="11" height="11" viewBox="0 0 14 14" style="margin-left:4px"><path d="M3 2.5L10 7l-7 4.5z" fill="currentColor"/></svg>
+          </button>
+        </div>
+        <!-- ④ 导出：倍速与下载放一起，都是「把这段带走」的动作 -->
+        <div class="pbc pbc-exp">
+          <label class="tb-field" title="最高 4×：倍速只调快播放时钟，浏览器仍要按序解码主码流每一帧，更高档位会超出本机解码能力导致画面冻住">倍速
+            <select id="selSpeed">
+              <option value="1">1x</option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+            </select>
+          </label>
+          <button class="tb-btn" id="btnBackup">下载</button>
+          <button class="tb-btn" id="btnClip">裁剪</button>
+        </div>
+      </div>
+
+      <div class="timeline" id="timeline">
+        <div class="tl-head">
+          <span class="tl-title">时间轴</span>
+          <div class="tl-legend">
+            <span class="lg timed"></span>定时录像
+            <span class="lg motion"></span>事件录像
+            <span class="lg ev"></span>事件标记
+            <span class="tl-note q-tip">滚轮缩放 · 点标记跳转</span>
+          </div>
+          <div class="tl-zoom">
+            <button class="tl-zbtn" id="tlOut" title="缩小（-）" aria-label="缩小时间轴">&minus;</button>
+            <span class="tl-range" id="tlRange">00:00 – 24:00</span>
+            <button class="tl-zbtn" id="tlIn" title="放大（+）" aria-label="放大时间轴">+</button>
+            <button class="tl-zbtn wide" id="tlReset" title="显示全天（0 键）" aria-label="显示全天">全天</button>
+          </div>
+        </div>
+        <div class="tl-hours" id="tlHours"></div>
+        <div class="tl-body" id="tlBody">
+          <div class="tl-tracks" id="tlTracks"></div>
+          <div class="tl-cursor" id="tlCursor"><i></i><b class="tl-cur-t" id="tlCurT"></b></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 事件 ================= -->
+  <section class="page" id="page-events">
+    <aside class="side">
+      <div class="side-head">
+        <span>事件筛选</span>
+        <span class="side-meta" id="evMeta">—</span>
+      </div>
+      <div class="ev-filters">
+        <label class="mini-field">类型
+          <select id="evType">
+            <option value="">全部事件</option>
+            <option value="motion">移动侦测</option>
+            <option value="offline">通道离线</option>
+            <option value="online">通道恢复</option>
+            <option value="stall">录像停滞</option>
+            <option value="disk">存储告警</option>
+            <option value="ip-follow">IP 自动跟随</option>
+          </select>
+        </label>
+        <label class="mini-field">通道
+          <select id="evChannel"><option value="">全部通道</option></select>
+        </label>
+        <label class="mini-field">时间范围
+          <select id="evRange">
+            <option value="1">近 1 小时</option>
+            <option value="24" selected>近 24 小时</option>
+            <option value="168">近 7 天</option>
+            <option value="720">近 30 天</option>
+          </select>
+        </label>
+      </div>
+      <div class="side-foot">
+        <button class="mini-btn" id="btnEvRefresh">刷新</button>
+        <button class="mini-btn" id="btnEvClear">清空历史</button>
+      </div>
+    </aside>
+
+    <div class="stage ev-stage">
+      <div class="ev-summary" id="evSummary"></div>
+      <div class="table-wrap ev-list">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:170px">时间</th>
+              <th style="width:104px">类型</th>
+              <th style="width:150px">通道</th>
+              <th>详情</th>
+              <th style="width:110px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="evBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 配置 ================= -->
+  <section class="page mode-simple" id="page-config">
+    <aside class="side">
+      <div class="side-head"><span>系统配置</span></div>
+      <div class="cfg-mode" id="cfgMode" role="group" aria-label="设置模式">
+        <button type="button" class="cm-btn active" data-mode="simple" aria-pressed="true">简易</button>
+        <button type="button" class="cm-btn" data-mode="pro" aria-pressed="false">专业</button>
+      </div>
+      <div class="cfg-tree" id="cfgTree">
+        <div class="cfg-grp">
+          <div class="cfg-grp-h">设备</div>
+          <ul>
+            <li class="active" data-panel="channels"><svg viewBox="0 0 24 24"><use href="#ci-cam"/></svg>通道管理</li>
+            <li data-panel="recordstatus"><svg viewBox="0 0 24 24"><use href="#ci-rec"/></svg>录像状态<span class="cfg-dot" id="navDotRs"></span></li>
+            <li data-panel="schedule"><svg viewBox="0 0 24 24"><use href="#ci-cal"/></svg>录像计划</li>
+          </ul>
+        </div>
+        <div class="cfg-grp">
+          <div class="cfg-grp-h">存储与通知</div>
+          <ul>
+            <li data-panel="storage"><svg viewBox="0 0 24 24"><use href="#ci-disk"/></svg>存储管理</li>
+            <li data-panel="alert"><svg viewBox="0 0 24 24"><use href="#ci-bell"/></svg>告警通知</li>
+          </ul>
+        </div>
+        <div class="cfg-grp adv-only">
+          <div class="cfg-grp-h">高级设置</div>
+          <ul>
+            <li data-panel="network"><svg viewBox="0 0 24 24"><use href="#ci-net"/></svg>网络配置</li>
+            <li data-panel="transcode"><svg viewBox="0 0 24 24"><use href="#ci-spark"/></svg>转码设置</li>
+            <li data-panel="users"><svg viewBox="0 0 24 24"><use href="#ci-users"/></svg>用户管理</li>
+            <li data-panel="system"><svg viewBox="0 0 24 24"><use href="#ci-info"/></svg>系统信息</li>
+          </ul>
+        </div>
+      </div>
+    </aside>
+
+    <div class="stage cfg-stage">
+
+      <!-- 通道管理 -->
+      <section class="cfg-panel active" id="panel-channels">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>通道管理</h2>
+          </div>
+          <div class="cfg-actions">
+            <button class="tb-btn cols-toggle" id="chToggleCols" type="button" aria-pressed="false">显示全部列</button>
+            <button class="tb-btn" id="btnOnvif">ONVIF 扫描</button>
+            <button class="tb-btn primary" id="btnAddCh">+ 手动添加</button>
+          </div>
+        </div>
+
+        <div class="cf-card fill">
+          <div class="cf-card-b flush">
+            <div class="table-wrap">
+              <table class="tbl" id="chTable">
+                <thead>
+                  <tr>
+                    <th style="width:64px">通道</th>
+                    <th>通道名称</th>
+                    <th style="width:150px">IP 地址</th>
+                    <th style="width:88px">协议</th>
+                    <th style="width:110px">编码</th>
+                    <th style="width:84px">录像</th>
+                    <th style="width:88px">状态</th>
+                    <th style="width:308px">操作</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 录像状态：一次回答「哪几路在录 / 为什么没在录」 -->
+      <section class="cfg-panel" id="panel-recordstatus">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>录像状态</h2>
+          </div>
+          <div class="cfg-actions">
+            <button class="tb-btn cols-toggle" id="rsToggleCols" type="button" aria-pressed="false">显示全部列</button>
+            <label class="chk rs-auto"><input type="checkbox" id="rsAuto" checked> 自动刷新</label>
+            <button class="tb-btn" id="btnRsRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="rs-summary" id="rsSummary"></div>
+
+        <div class="cf-card fill">
+          <div class="cf-card-b flush">
+            <div class="table-wrap">
+              <table class="tbl rs-tbl">
+                <thead>
+                  <tr>
+                    <th style="width:158px">通道</th>
+                    <th style="width:104px">录像类型</th>
+                    <th style="width:126px">当前时段</th>
+                    <th style="width:96px">录像状态</th>
+                    <th>诊断结果</th>
+                    <th style="width:112px">编码 / 码率</th>
+                    <th style="width:110px">最近录像</th>
+                    <th style="width:136px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="rsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-foot">
+          <span class="hint" id="rsAt"></span>
+          <span class="tb-spacer"></span>
+        </div>
+      </section>
+
+
+      <!-- 录像计划：按通道读写 /api/channels/:id/schedule -->
+      <section class="cfg-panel" id="panel-schedule">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>录像计划</h2>
+          </div>
+          <div class="cfg-actions">
+            <label class="tb-field">通道 <select id="selSchChannel"></select></label>
+            <span class="hint" id="schState">读取中…</span>
+          </div>
+        </div>
+
+        <div class="sch-brushes">
+          <span class="brush-label">录制类型</span>
+          <button class="brush active" data-brush="timed"><i class="sw timed"></i>定时录像</button>
+          <button class="brush" data-brush="motion"><i class="sw motion"></i>事件录像</button>
+          <button class="brush" data-brush="off"><i class="sw off"></i>不录像</button>
+          <span class="tb-spacer"></span>
+          <button class="mini-btn" id="btnSchAllDay">全部设全天</button>
+          <button class="mini-btn" id="btnSchCopy" title="把周一复制到周二～周日">复制到周二～周日</button>
+          <button class="mini-btn" id="btnSchClear">清空</button>
+        </div>
+
+        <div class="cfg-note">「事件录像」只在通道开启了<b>移动侦测</b>、且侦测到画面变化后的 60 秒内录像；通道录像模式设为「关闭录像」时本页不生效。</div>
+        <div class="sch-touch-hint">在下方网格左右滑动涂画；页面滚动请在标题区域操作</div>
+
+        <div class="sch-wrap">
+          <div class="sch-hours" id="schHours"></div>
+          <div class="sch-grid" id="schGrid"></div>
+        </div>
+
+        <div class="cfg-foot">
+          <span class="hint" id="schDirty"></span>
+          <span class="tb-spacer"></span>
+          <button class="tb-btn" id="btnSchReload">放弃修改</button>
+          <button class="tb-btn primary" id="btnSchSave">保存计划</button>
+        </div>
+      </section>
+
+      <!-- 存储管理：首屏只回答「盘够不够 / 录像存哪 / 留多久 / 满了怎么办」 -->
+      <section class="cfg-panel" id="panel-storage">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>存储管理</h2>
+          </div>
+          <div class="cfg-actions">
+            <span class="host-badge" id="storageHost">读取中…</span>
+            <button class="tb-btn" id="btnStorageRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="sys-alert" id="storageAlert" hidden></div>
+
+        <div class="st-main">
+          <div class="st-main-label" id="stVolLabel">录像盘</div>
+          <div class="st-main-line">
+            <b class="st-num" id="stAvail">读取中…</b>
+            <span class="st-sub" id="stTotal"></span>
+          </div>
+          <div class="bar" id="stBarWrap"><i id="stBar"></i></div>
+          <div class="st-path" id="stVideoPath"></div>
+          <div class="st-est muted" id="stEstimate"></div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-dir"/></svg>录像位置与保留</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="cf-card-b">
+            <div class="form-grid st-form">
+              <label>录像目录</label>
+              <div>
+                <select id="stVideoDir"></select>
+                <input type="text" id="stVideoDirCustom" placeholder="自定义飞牛共享文件夹绝对路径" spellcheck="false" hidden>
+              </div>
+
+              <label>录像保留</label>
+              <div><input type="number" id="stRetention" min="1" max="365" style="width:96px"> 天</div>
+
+              <label>空间不足时</label>
+              <div class="radios">
+                <label class="chk"><input type="radio" name="stFull" value="overwrite" checked> 覆盖最早录像</label>
+                <label class="chk"><input type="radio" name="stFull" value="stop"> 停止录像并告警</label>
+              </div>
+
+              <label class="adv-only">录像盘最大占用</label>
+              <div class="adv-only">
+                <input type="number" id="stStorageMaxGB" min="0" max="1000000" step="1" style="width:96px"> GB<span class="tip q-tip">填 <b>0</b> = 不限制，用满整盘 85% 后循环覆盖。填数字则最多占这么多，超出就按上面「空间不足时」处理，剩下的留给飞牛和别的套件。</span>
+                <div class="st-quota muted" id="stQuotaUsed"></div>
+              </div>
+
+              <label class="adv-only">单段录像时长</label>
+              <div class="adv-only"><select id="stSegment"></select>
+                </div>
+
+              <label class="adv-only">录像时区</label>
+              <div class="adv-only"><select id="stTimezone"></select>
+                <span class="tip q-tip">录像文件里时间标记的时区，一般保持「跟随飞牛系统」即可</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-foot">
+          <span class="tb-spacer"></span>
+          <button class="tb-btn primary" id="btnStorageSave">保存并应用</button>
+        </div>
+      </section>
+
+      <!-- 网络与访问：普通用户视角，只读地址居首，常用 3 项，其余折叠 -->
+      <section class="cfg-panel" id="panel-network">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>网络与访问</h2>
+          </div>
+          <div class="cfg-actions">
+            <span class="host-badge" id="networkHost">读取中…</span>
+            <button class="tb-btn" id="btnNetworkRefresh">刷新</button>
+          </div>
+        </div>
+
+        <!-- 1. 访问地址（普通用户最关心，置顶、可复制） -->
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-net"/></svg>从哪里打开监控系统</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="access-card" id="netAccessCard"></div>
+        </div>
+
+        <!-- 2. 常用设置（普通用户真正需要动的就这 2 项） -->
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-list"/></svg>常用设置</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="cf-card-b">
+            <div class="form-grid">
+              <label>自动发现摄像头</label>
+              <div>
+                <label class="chk"><input type="checkbox" id="netOnvif"> 自动查找同一局域网的摄像头</label>
+                <span class="tip q-tip">开：在「添加摄像机」里自动列出设备，不用手填地址。关：只支持手动填地址。</span>
+              </div>
+
+              <label>添加后录像</label>
+              <div>
+                <label class="chk"><input type="checkbox" id="netDefaultRecord"> 新摄像头加进来就开始录像</label>
+                <span class="tip q-tip">关掉则添加后先不录像，可在通道里单独开启。家庭用户建议打开。</span>
+              </div>
+
+              <label>摄像机自动校时</label>
+              <div>
+                <label class="chk"><input type="checkbox" id="netAutoSyncTime"> 定期把摄像机时间校准到本机时间</label>
+                <span class="tip q-tip">默认关闭。摄像机时间不准会让画面 OSD 时钟和回看对不上。开启后只在偏差超过下方阈值时才写，且写后回读确认。注意：个别型号写时间后 RTSP 会短暂重连，故默认要求偏差较大才校准；保守起见可保持关闭，用通道列表里的「校时」手动校准。</span>
+                <div class="form-grid" style="margin-top:8px">
+                  <label>偏差阈值（秒）</label>
+                  <div><input type="number" id="netAutoSyncThreshold" min="5" max="86400" value="60"></div>
+                  <label>巡检周期（小时）</label>
+                  <div><input type="number" id="netAutoSyncInterval" min="1" max="168" value="6"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. 更多（折叠，默认收起） -->
+        <details class="st-adv" id="netAdv">
+          <summary>更多网络设置</summary>
+
+          <div class="sys-block-inner">
+            <h4>HTTPS 加密访问<span class="tip q-tip">开启后可用 https:// 加密访问，密码与画面不再明文传输。普通 http:// 同时保留，飞牛入口不受影响。</span></h4>
+            <div class="form-grid st-form">
+              <label>启用 HTTPS</label>
+              <div class="radios">
+                <label class="chk"><input type="checkbox" id="netHttps"> 用 https:// 加密访问</label>
+                <span class="tip" id="netHttpsState">读取中…</span>
+              </div>
+
+              <label>HTTPS 端口</label>
+              <div><input type="number" id="netHttpsPort" min="1" max="65535" style="width:120px"><span class="tip q-tip">默认 8443；改动需在应用中心「停止 → 启动」后生效</span></div>
+
+              <label>明文 HTTP 入口</label>
+              <div>
+                <select id="netHttpMode">
+                  <option value="both">保留 http://（默认，飞牛入口可用）</option>
+                  <option value="redirect">只跳转 https://（收紧暴露面）</option>
+                </select>
+                <span class="tip q-tip">选「只跳转」后 8080 只返回 301，页面与画面不再经明文传输；/api/health 仍保留供飞牛探活。保存即时生效；切换前请先用浏览器打开一次 https:// 地址并接受证书（自签证书会提示不信任），否则飞牛「打开」可能进不去。误设时可在应用设置里关闭 HTTPS 后重启恢复。</span>
+              </div>
+            </div>
+          </div>
+
+          <details class="st-subgrp">
+            <summary>端口与冲突</summary>
+            <div class="sys-block-inner">
+              <div class="form-grid st-form">
+                <label>备用访问端口</label>
+                <div><input type="number" id="netAltPort" min="1" max="65535" style="width:120px"><span class="tip q-tip">主端口打不开时临时用，一般不用改；留空 = 不启用</span></div>
+
+                <label>RTSP 取流端口</label>
+                <div><input type="number" id="netRtspPort" min="1" max="65535" style="width:120px"><span class="tip q-tip">摄像头 → 本系统的取流口，冲突才改</span></div>
+
+                <label>HLS 播放端口</label>
+                <div><input type="number" id="netHlsPort" min="1" max="65535" style="width:120px"></div>
+
+                <label>引擎接口端口</label>
+                <div><input type="number" id="netApiPort" min="1" max="65535" style="width:120px"></div>
+              </div>
+            </div>
+          </details>
+
+          <details class="st-subgrp">
+            <summary>兼容与性能</summary>
+            <div class="sys-block-inner">
+              <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
+                <label class="chk"><input type="checkbox" id="netRtspProxy"> 启用 RTSP 兼容拉流（ffmpeg 代理）</label>
+                <span class="tip q-tip">部分摄像机的 RTSP 协议不标准，会让引擎在「在线/离线」之间反复跳动却始终没有画面。开启后由 ffmpeg 代为取流再交给引擎，兼容性更好，正常摄像机也适用。默认开启；关闭则引擎直连摄像机。录像中的通道始终常驻拉流，不受此项影响。</span>
+              </div>
+              <div class="form-grid st-form" style="margin-top:10px">
+                <label>无人观看时停流</label>
+                <div><input type="number" id="netRtspProxyIdle" min="5" max="600" style="width:120px"><span class="tip q-tip">秒。通道没人看且没在录像时，自动停掉这路 ffmpeg（含 H.265 转码进程），再点播放会立刻恢复。默认 20 秒；调大可减少反复起停。</span></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
+                <label class="chk"><input type="checkbox" id="netPlaybackIndex"> 回放位置索引（推荐开启）</label>
+                <span class="tip q-tip">开启后回放/换时间段直接从录像文件的精确位置拼流，不惊动录像引擎：落点秒到、NAS 的 CPU 不再飙升，首次点开某段录像会花零点几秒建索引。若某批录像格式特殊导致播不出画面，关闭此项即回到旧的引擎取流方式（换段 CPU 会有尖峰），保存后立刻生效、不用重启。</span>
+              </div>
+            </div>
+          </details>
+
+          <details class="st-subgrp">
+            <summary>扫描与连接</summary>
+            <div class="sys-block-inner">
+              <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
+                <label class="chk"><input type="checkbox" id="netIpFollow"> IP 变化自动跟随（推荐开启）</label>
+                <span class="tip q-tip">摄像机 IP 被光猫或路由器改动后（比如重启光猫换了地址），系统会自动重新找到这台摄像机、更新地址并恢复录像，无需你手动改通道。靠摄像机的 ONVIF 序列号识别设备，认设备不认 IP；只对连续断线的通道触发，不影响正常设备。需要摄像机支持 ONVIF（绝大多数都支持）。默认开启。</span>
+              </div>
+              <div class="form-grid st-form" style="margin-top:10px">
+                <label>扫描网段</label>
+                <div><input type="text" id="netScanSubnets" spellcheck="false" placeholder="留空 = 自动扫描所有网段"><span class="tip q-tip">支持 192.168.1.0/24、10.0.0.0/16、192.168.1.20-80，多个用逗号分隔；只影响「添加摄像机」里的自动查找，已添加的通道不受影响。网段留空即按网卡真实子网自动扫描。</span></div>
+
+                <label>扫描端口</label>
+                <div><input type="text" id="netScanPorts" spellcheck="false" placeholder="554"><span class="tip q-tip">摄像机 RTSP 端口，多个用逗号分隔，最多 8 个</span></div>
+
+                <label>最多扫描数量</label>
+                <div><input type="number" id="netScanMaxHosts" min="1" max="4096" style="width:120px"></div>
+
+                <label>连接超时</label>
+                <div><input type="number" id="netProbeTimeout" min="1000" max="30000" step="500" style="width:120px"><span class="tip q-tip">毫秒，网络慢可适当调大</span></div>
+
+                <label>保存前测试连接</label>
+                <div><select id="netProbeRequire">
+                  <option value="warn">提示但允许保存</option>
+                  <option value="required">必须测试成功才能保存</option>
+                  <option value="off">不检查</option>
+                </select></div>
+              </div>
+            </div>
+          </details>
+
+        </details>
+
+        <div class="cfg-foot">
+          <span class="tip" id="netConfigFile"></span>
+          <span class="tb-spacer"></span>
+          <button class="tb-btn primary" id="btnNetworkSave">保存</button>
+        </div>
+      </section>
+
+      <!-- 转码设置：双码流 + 播放会话 + CPU 线程预算 -->
+      <section class="cfg-panel" id="panel-transcode">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>转码设置</h2>
+          </div>
+          <div class="cfg-actions">
+            <span class="host-badge" id="tcComponent">读取中…</span>
+            <button class="tb-btn" id="btnTcRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-spark"/></svg>画面档位</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="tc-quality">
+            <button type="button" class="tc-q" data-tc-preset="low">
+              <span class="tc-q-name">流畅</span>
+              <span class="tc-q-desc">最省 NAS 性能<br>画面较小，适合老设备或只看个大概</span>
+            </button>
+            <button type="button" class="tc-q" data-tc-preset="standard">
+              <span class="tc-q-name">标准（推荐）</span>
+              <span class="tc-q-desc">清晰又流畅<br>绝大多数情况选它</span>
+            </button>
+            <button type="button" class="tc-q" data-tc-preset="high">
+              <span class="tc-q-name">高清</span>
+              <span class="tc-q-desc">最清晰、大屏看细节<br>更耗 NAS 性能</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-cpu"/></svg>当前状态</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="kv-grid" id="tcState"></div>
+          <div class="table-wrap" id="tcRunningWrap" hidden style="margin:0">
+            <table class="tbl">
+              <thead><tr><th>通道</th><th style="width:100px">用途</th><th style="width:90px">输入</th><th style="width:80px">加速</th><th style="width:94px">观看会话</th><th style="width:90px">观看人数</th><th style="width:90px">运行</th><th style="width:84px">操作</th></tr></thead>
+              <tbody id="tcRunningBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <details class="st-adv" id="tcAdv">
+          <summary>更多参数</summary>
+          <div class="sys-block-inner">
+            <div class="tip st-adv-note" id="tcAdvOut">当前输出规格会显示在这里。</div>
+            <h4>输出规格</h4>
+            <div class="form-grid st-form">
+              <input type="hidden" id="tcQuality" value="custom">
+
+              <label>输出分辨率</label>
+              <div><input type="number" id="tcScale" min="0" max="2160" step="10" style="width:96px"> P（画面高度，0 = 不缩放）
+                <span class="tip q-tip">默认 720P；低于该分辨率的码流不放大，16:9 输入输出 1280×720</span></div>
+
+              <label>帧率</label>
+              <div><input type="number" id="tcFps" min="5" max="60" style="width:96px"> fps
+                <span class="tip q-tip">默认 25 帧，同时决定 1 秒一个关键帧</span></div>
+
+              <label>目标码率</label>
+              <div><input type="number" id="tcBitrate" min="300" max="12000" step="100" style="width:96px"> kbps</div>
+
+              <label>码率上限</label>
+              <div><input type="number" id="tcMaxrate" min="300" max="16000" step="100" style="width:96px"> kbps
+                <span class="tip q-tip">默认目标 2500、上限 3000，即 2~3M；上限不能小于目标码率</span></div>
+
+              <label>转码输入源</label>
+              <div><select id="tcSource">
+                <option value="auto">自动（有子码流优先用子码流，推荐）</option>
+                <option value="sub">只用子码流（没配置时回退主码流）</option>
+                <option value="main">只用主码流（原分辨率，最吃 CPU）</option>
+              </select><span class="tip q-tip">主码流始终只用于录像，不受此项影响</span></div>
+
+              <label>硬件加速</label>
+              <div><select id="tcAccel">
+                <option value="auto">自动（检测到核显就用 GPU 编码，推荐）</option>
+                <option value="off">关闭（始终 CPU 软件编码）</option>
+              </select><span class="tip q-tip">Intel/AMD 核显走 VAAPI，编码搬进 GPU、CPU 占用大幅下降；探测失败会自动回落 CPU 软编</span></div>
+            </div>
+            <h4>CPU 与回收</h4>
+            <div class="form-grid st-form">
+              <label>同时转码路数</label>
+              <div><input type="number" id="tcMax" min="1" max="8" style="width:96px"> 路
+                <span class="tip q-tip">纯 CPU 软转；实际并发还会被下面的线程预算压一道</span></div>
+
+              <label>x264 线程预算</label>
+              <div><input type="number" id="tcCpuPercent" min="10" max="100" step="5" style="width:96px"> % 物理核
+                <span class="tip q-tip">默认 50%。按真实物理核算总线程，再按并发路数分摊到每个 ffmpeg</span></div>
+
+              <label>无人观看后</label>
+              <div><input type="number" id="tcIdle" min="5" max="600" style="width:96px"> 秒自动停止
+                </div>
+
+              <label>启动宽限</label>
+              <div><input type="number" id="tcGrace" min="2" max="60" style="width:96px"> 秒
+                <span class="tip q-tip">刚启动给播放器连上 HLS 的时间，宽限内不回收</span></div>
+            </div>
+          </div>
+        </details>
+
+        <div class="cfg-foot">
+          <span class="tip" id="tcGplNote">组件 FFmpeg 4.1 静态构建（GPLv3）随包分发。飞牛 SSH 里用 htop 观察 ffmpeg，或执行 ps -C ffmpeg -o pid,nlwp,pcpu,comm</span>
+          <span class="tb-spacer"></span>
+          <button class="tb-btn" id="btnTcStopAll">停止全部转码</button>
+          <button class="tb-btn primary" id="btnTcSave">保存并应用</button>
+        </div>
+      </section>
+
+      <!-- 告警通知 -->
+      <section class="cfg-panel" id="panel-alert">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>告警通知</h2>
+          </div>
+          <div class="cfg-actions">
+            <span class="host-badge" id="alertState">读取中…</span>
+            <button class="tb-btn" id="btnAlertRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-bell"/></svg>推送到哪里</h3>
+            <span class="sp"></span>
+            <label class="chk" style="font-size:11.5px;color:var(--txt-2)"><input type="checkbox" id="alEnabled"> 启用推送</label>
+          </div>
+          <div class="cf-card-b">
+            <div class="form-grid">
+              <label>推送方式</label>
+              <div>
+                <select id="alType">
+                  <option value="auto">自动识别（推荐）</option>
+                  <option value="wecom">企业微信群机器人</option>
+                  <option value="dingtalk">钉钉群机器人</option>
+                  <option value="generic">通用 Webhook（JSON）</option>
+                </select>
+                <span class="tip q-tip">粘贴群机器人地址即可，系统会自动判断平台</span>
+                <span class="tip" id="alDetected" aria-live="polite"></span>
+              </div>
+
+              <label>Webhook 地址</label>
+              <div>
+                <input type="text" id="alWebhook" spellcheck="false" style="flex:1 1 380px;max-width:520px"
+                  placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+                <span class="tip q-tip">群设置 → 群机器人 → 添加 → 复制 Webhook 地址</span>
+              </div>
+
+              <label class="adv-only">加签密钥</label>
+              <div class="adv-only">
+                <input type="text" id="alSecret" spellcheck="false" style="flex:1 1 380px;max-width:520px" placeholder="钉钉机器人开启「加签」时才需要填">
+                <span class="tip q-tip">企业微信不需要；钉钉若开启了加签必须填</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-list"/></svg>哪些事件要推</h3>
+            <span class="sp"></span>
+            <span class="hint q-tip">至少选一个</span>
+          </div>
+          <div class="cf-card-b">
+            <div class="form-grid">
+              <label>事件类型</label>
+              <div class="al-kinds" id="alKinds">
+                <label class="chk"><input type="checkbox" data-kind="motion"> 移动侦测</label>
+                <label class="chk"><input type="checkbox" data-kind="offline"> 通道离线</label>
+                <label class="chk"><input type="checkbox" data-kind="stall"> 录像停滞</label>
+                <label class="chk"><input type="checkbox" data-kind="disk"> 磁盘告警</label>
+              </div>
+
+              <label class="adv-only">同一通道最小间隔</label>
+              <div class="adv-only"><input type="number" id="alGap" min="0" max="3600" style="width:96px"> 秒
+                <span class="tip q-tip">默认 60 秒，避免同一件事连推几十条</span></div>
+
+              <label class="adv-only">免打扰时段</label>
+              <div class="adv-only">
+                <input type="time" id="alQuietFrom"> 至 <input type="time" id="alQuietTo">
+                <span class="tip q-tip">留空表示全天推送；支持跨零点（如 22:00 至 08:00）</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-foot">
+          <span class="tip" id="alHint"></span>
+          <span class="tb-spacer"></span>
+          <button class="tb-btn" id="btnAlertTest">发送测试消息</button>
+          <button class="tb-btn primary" id="btnAlertSave">保存并应用</button>
+        </div>
+      </section>
+
+      <!-- 用户管理 -->
+      <section class="cfg-panel" id="panel-users">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>用户管理</h2>
+          </div>
+          <div class="cfg-actions"><button class="tb-btn primary" id="btnAddUser">+ 新增用户</button></div>
+        </div>
+
+        <div class="cf-card fill">
+          <div class="cf-card-b flush">
+            <div class="table-wrap">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th style="width:220px">用户名</th><th style="width:130px">角色</th><th>权限范围</th>
+                    <th style="width:100px">状态</th><th style="width:260px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="userBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-shield"/></svg>离线找回密码</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="cf-card-b pad">
+            <p class="cf-note-line">忘记管理员密码时，可在登录页凭离线恢复码自助重置。恢复码只在本机生成与保存，请抄写后妥善保管，不要截图外传。</p>
+            <div class="kv-grid" id="recoveryState"></div>
+            <div class="rvg-actions">
+              <button class="tb-btn" id="btnRecoveryView">查看恢复码</button>
+              <button class="tb-btn danger" id="btnRecoveryRegen">重新生成</button>
+              <button class="tb-btn" id="btnClearPlain">清除本地明文文件</button>
+            </div>
+            <p class="cf-note-line" id="plainFilesNote"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 系统信息：全部取自飞牛宿主机与运行中的内核 -->
+      <section class="cfg-panel" id="panel-system">
+        <div class="cfg-head">
+          <div class="cf-hd">
+            <h2>系统信息</h2>
+          </div>
+          <div class="cfg-actions">
+            <span class="host-badge" id="sysHost">读取中…</span>
+            <button class="tb-btn" id="btnSysRefresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-info"/></svg>运行状态</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="info-grid" id="sysInfo"></div>
+        </div>
+
+        <div class="cf-card">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-dir"/></svg>飞牛应用目录</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="kv-grid" id="sysPaths"></div>
+        </div>
+
+        <div class="cfg-foot">
+          <button class="tb-btn" id="btnConfigBackup">导出配置</button>
+          <button class="tb-btn" id="btnConfigRestore">导入配置</button>
+          <button class="tb-btn" id="btnSysLogs">导出日志</button>
+          <button class="tb-btn" id="btnRestart">如何重启应用</button>
+          <input type="file" id="fileConfigRestore" accept=".json,application/json" style="display:none">
+          <span class="tb-spacer"></span>
+        </div>
+      </section>
+
+    </div>
+  </section>
+
+  <!-- ================= 监控（合并自 EasyNVR 录像监控：统计 / 断流清单 / 日报 / 源端巡检 / 备份 / 日志） ================= -->
+  <section class="page" id="page-monitor"></section>
+
+</main>
+
+<!-- 手机竖屏月历抽屉遮罩：只在抽屉打开时显示 -->
+<div class="cal-mask" id="calMask" hidden></div>
+
+<!-- 通用弹窗 -->
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <div class="modal-head"><h3 id="modalTitle">标题</h3><button class="modal-x" id="modalClose" aria-label="关闭弹窗">&#10005;</button></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="vendor/hls.min.js"></script>
+<script src="player.js"></script>
+<script src="api.js"></script>
+<script src="app.js"></script>
+<script src="monitor.js"></script>
+</body>
+</html>

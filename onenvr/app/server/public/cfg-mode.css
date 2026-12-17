@@ -1,0 +1,149 @@
+/* ==========================================================================
+   设置页「简易 / 专业」模式
+   --------------------------------------------------------------------------
+   默认简易：侧栏只留日常常用项，面板内次要字段隐藏。
+   专业模式：恢复全部菜单与全部字段，功能一个不丢。
+   开关状态由 app.js 存 localStorage，挂载 class 在 #page-config 上：
+     .mode-simple（默认） / .mode-pro
+   作用范围全部限定在 #page-config 内，不污染其它页面。
+   ========================================================================== */
+
+/* ---------- 侧栏顶部模式开关（深色凹槽 segmented） ---------- */
+#page-config .cfg-mode{
+  display:flex;align-items:center;flex-wrap:wrap;gap:2px;
+  padding:3px;margin:0 8px 6px;
+  border:1px solid var(--line);border-radius:7px;
+  background:var(--bg);box-shadow:inset 0 1px 3px rgba(0,0,0,.45);
+}
+#page-config .cm-btn{
+  appearance:none;cursor:pointer;flex:1 1 0;min-width:0;
+  height:28px;padding:0 8px;border:1px solid transparent;border-radius:5px;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  font-size:12px;font-weight:500;letter-spacing:.4px;
+  color:var(--txt-2);background:transparent;
+  transition:background .16s,color .16s,border-color .16s,box-shadow .16s,transform .1s;
+}
+#page-config .cm-btn::before{
+  content:'';width:5px;height:5px;flex:0 0 5px;border-radius:50%;
+  border:1px solid var(--txt-3);background:transparent;transition:.16s;
+}
+#page-config .cm-btn:hover:not(.active){color:#cfe1f5;background:rgba(47,143,245,.10)}
+#page-config .cm-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#page-config .cm-btn:active{transform:translateY(1px)}
+#page-config .cm-btn.active{
+  color:#fff;background:linear-gradient(180deg,#317fda,#2564ad);
+  border-color:rgba(120,190,255,.42);
+  box-shadow:0 1px 3px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);
+}
+#page-config .cm-btn.active::before{
+  background:#dcefff;border-color:#dcefff;box-shadow:0 0 5px rgba(180,220,255,.8);
+}
+
+/* ---------- 简易模式：菜单精简 ---------- */
+#page-config.mode-simple #cfgTree .cfg-grp.adv-only{display:none}
+
+/* ---------- 简易模式：面板内次要字段隐藏 ----------
+   form-grid 是两列 grid（label + div 成对），隐藏时必须两者一起隐藏，
+   否则会出现「标签没了输入框还在」的错位。adv-only 已同时打在成对的
+   label 与 div 上，统一 display:none 即可保持结构完整。 */
+#page-config.mode-simple .adv-only{display:none !important}
+
+/* ---------- 简易模式：解释性小字 → 圆形问号图标（悬停出提示） ----------
+   文字本身仍留在 DOM，仅用 font-size:0 从视觉上收起，由 app.js 读取
+   textContent 作为浮层内容，动态插入/更新的说明同样自动生效。
+   命中范围严格收窄为两类「行内、无 id、纯说明」的 span：
+     span.tip:not([id])     设置项下方的灰色说明（静态 + 动态）
+     span.hint:not([id])    纯说明性提示
+   刻意排除，避免藏掉用户该看的信息：
+     - 带 id 的 span 是运行时状态值（简易模式可达 6 处，如 rsAt / schState /
+       alDetected 等），「读取中… / 识别成功」必须常显；
+     - p / div 块级元素不变成问号：9 处 .cf-sub 面板副标题与 .cfg-note /
+       .cf-note-line 说明段落自动回退 cfg-v2.css 已有的 11.5~12px / --txt-3 /
+       行高 1.6~1.7 样式，无需在此新增任何覆盖样式。其中 .cf-note-line:1004
+       位于用户管理（adv-only）面板，属防御性修正而非当前可撞见的 bug；
+     - .cm-tip 是独立 class，不会命中；.st-sub/.st-est/.st-quota/.muted 是状态数值。
+   本规则的选择器必须与 app.js 的 HELP_Q_SEL 逐字一致，否则 hover 恢复可见的
+   元素仍会弹 tooltip，或给块级段落误加 tabindex。 */
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip){
+  position:relative; /* 供 ::after 扩命中区定位，视觉圆点仍是 16px */
+  display:inline-flex !important;flex:0 0 16px !important;
+  align-items:center;justify-content:center;align-self:center;
+  width:16px;height:16px;min-width:16px;max-width:16px;
+  margin:0 0 0 7px !important;padding:0 !important;
+  vertical-align:-3px;font-size:0 !important;line-height:1;letter-spacing:0 !important;
+  color:var(--txt-2);border:1px solid var(--line-2);border-radius:50%;
+  background:transparent;cursor:help;
+  transition:color .15s,border-color .15s,background .15s,transform .1s;
+}
+
+/* h4 标题后的 q-tip：按标题墨迹中线居中，不为表单行下沉 */
+#page-config .sys-block-inner h4 span.tip.q-tip{vertical-align:0}
+
+/* 透明命中区扩到 24×24（16+4×2），不改视觉圆点；伪元素事件归属宿主，
+   所以 JS 的 closest(HELP_Q_SEL) 仍命中问号本身。与 #helpTip::after 尖角不冲突。 */
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip)::after{
+  content:'';position:absolute;top:-4px;right:-4px;bottom:-4px;left:-4px;
+}
+/* 告警识别状态为空时不占 flex 行（cfg-v2.css 给 .form-grid .tip 设了 flex:0 0 100%），
+   有识别结果即自动恢复常显；静态指导语在独立 q-tip 上，不受影响。 */
+#page-config #alDetected:empty{display:none !important}
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip)::before{
+  content:'?';font-size:11px;font-weight:600;line-height:1;transform:translateY(1.5px);
+}
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip):hover{
+  color:#cfe4ff;border-color:rgba(47,143,245,.65);background:rgba(47,143,245,.14);
+}
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip):focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+:is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip):active{
+  background:var(--accent);border-color:var(--accent);color:#fff;transform:scale(.94);
+}
+/* 触摸端不留 hover 残影，与 JS 的 noHover() 同判据 */
+@media (hover:none){
+  :is(#page-config.mode-simple :is(span.tip:not([id]), span.hint:not([id])), #page-playback .q-tip, #page-config .q-tip):hover{
+    color:var(--txt-2);border-color:var(--line-2);background:transparent;
+  }
+}
+/* 回放页时间轴问号：pb-v2.css 在本文件之后加载，其 #page-playback .tl-note{opacity:.6}
+   会把问号压暗。用更高特异性 (1,2,0) 覆盖旧规则的 (1,1,0)，样式只动 opacity。 */
+#page-playback .tl-note.q-tip{opacity:1}
+/* ---------- 悬停提示浮层（JS 创建并 append 到 body，fixed 定位） ---------- */
+#helpTip{
+  position:fixed;z-index:300;display:none;max-width:min(300px, calc(100vw - 16px));
+  padding:10px 12px 11px 15px;
+  border:1px solid var(--line-2);border-radius:6px;
+  background:var(--panel-3);color:var(--txt-2);
+  box-shadow:0 6px 20px rgba(0,0,0,.5);
+  font-size:12px;line-height:1.7;white-space:normal;
+  /* 触摸端要能选中复制浮层里的命令文本，配套 JS 的 mouseenter 清延迟隐藏 */
+  pointer-events:auto;user-select:text;cursor:text;
+  animation:helpTipIn .14s ease-out;
+}
+@keyframes helpTipIn{
+  from{opacity:0;transform:translateY(3px) scale(.985)}
+  to{opacity:1;transform:none}
+}
+#helpTip::before{
+  content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;
+  border-radius:1px;background:var(--accent);opacity:.85;
+}
+#helpTip b{color:#fff;font-weight:600}
+#helpTip span{display:block;color:var(--txt-2);margin-top:3px}
+/* 方向尖角：哪侧贴近问号就在哪侧露出，side 由 JS 写入 dataset */
+#helpTip::after{
+  content:'';position:absolute;top:50%;width:8px;height:8px;
+  background:var(--panel-3);border:1px solid var(--line-2);
+  transform:translateY(-50%) rotate(45deg);
+}
+#helpTip[data-side="right"]::after{left:-5px;border-top:0;border-right:0}
+#helpTip[data-side="left"]::after{right:-5px;border-bottom:0;border-left:0}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width:820px){
+  #page-config .cfg-mode{margin:0 6px 6px;padding:3px}
+  #page-config .cm-btn{height:30px}
+  /* 问号主规则 display:inline-flex !important 特异性 (1,3,1)，会盖掉 styles.css
+     的 .tl-note{display:none}。此处 (1,3,2) 才压得过主规则，窄屏真正隐藏问号。 */
+  html body #page-playback .tl-legend .tl-note.q-tip{display:none !important}
+}

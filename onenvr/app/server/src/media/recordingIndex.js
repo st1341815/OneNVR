@@ -1,0 +1,416 @@
+'use strict';
+
+/**
+ * 录像 fMP4 位置索引 + 精确落点虚拟流（0.3.43）。
+ *
+ * 背景：MediaMTX 的录像文件是「ftyp+moov 初始化头 + 一串 moof/mdat 分片」。
+ * 它不带 sidx 之类的检索索引，所以：
+ *   - 直接把文件丢给 <video>（Range seek）：浏览器只能从头顺序扫 moof，
+ *     落点越靠后越卡 —— 0.3.40 的失败方案。
+ *   - 走引擎 playback /get：服务端能把落点切准，但每次请求都要把整段录像
+ *     重新封装成 fMP4 并全速推给浏览器 —— 换段/拖动时 CPU 尖峰（现状）。
+ *
+ * 本模块走第三条路：给文件建一个很小的「目录」（每个 moof 的时间戳 + 字节偏移），
+ * 播放时直接把「初始化头 + 从落点那个 moof 起的所有原始字节」拼成一条流。
+ * 引擎完全不参与，没有重封装，CPU 只剩磁盘顺序读；落点是二分查找，秒到。
+ *
+ * 两个关键细节：
+ *   1. 索引只读每个顶层 box 的 8 字节头，mdat 的数据体直接跳过（不读、不解码）。
+ *      一个 30 分钟、1800 个分片的文件只需约 3600 次 8 字节读 + 1800 次 moof 读。
+ *   2. 拼流时把每个 moof 里的 tfdt（baseMediaDecodeTime）统一减掉「落点片段的时间戳」，
+ *      让流的时间轴从 0 开始 —— 与引擎 /get 的行为一致，前端位置数学（pbFrom）
+ *      不用改。mdat 里的编码数据一个字节都不动。
+ *
+ * 索引按文件持久化在 dataDir/rec-index/，签名 = 大小 + mtime；文件还在写时
+ * （mtime 很近）不建索引，交给引擎处理正在录制的段。任何结构异常一律返回 null，
+ * 由调用方回退到引擎 /get，绝不把坏流推给播放器。
+ */
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+
+const MEM = new Map();       // abs -> { sig, idx }（有界 LRU，避免长期运行内存增长）
+const MEM_MAX = 128;
+const BUILDING = new Map();  // abs -> Promise（同一文件并发请求只建一次）
+const MAX_MOOF = 256 * 1024;
+const MAX_BOXES = 500000;
+const WRITING_MS = 120 * 1000;
+const INDEX_VER = 2;
+
+function sigOf(st) { return st.size + ':' + Math.round(st.mtimeMs); }
+
+function memo(abs, sig, idx) {
+  MEM.delete(abs);                    // 重新插入 = 最近使用
+  MEM.set(abs, { sig, idx });
+  while (MEM.size > MEM_MAX) MEM.delete(MEM.keys().next().value);
+}
+
+function sidecar(cfg, abs) {
+  if (!cfg || !cfg.dataDir) return null;   // 测试/裁剪环境可能没有数据目录
+  const h = crypto.createHash('md5').update(abs).digest('hex').slice(0, 24);
+  return path.join(cfg.dataDir, 'rec-index', h + '.json');
+}
+
+/* ---------- box 解析（只认结构，不碰媒体数据） ---------- */
+
+/** 扫描顶层 box：每个只读 8/16 字节头，mdat 数据体按 size 跳过 */
+async function scanTopBoxes(fh, fileSize) {
+  const boxes = [];
+  const head = Buffer.alloc(16);
+  let pos = 0;
+  while (pos + 8 <= fileSize && boxes.length < MAX_BOXES) {
+    const { bytesRead } = await fh.read(head, 0, 8, pos);
+    if (bytesRead < 8) break;
+    let size = head.readUInt32BE(0);
+    const type = head.toString('latin1', 4, 8);
+    let hdr = 8;
+    if (size === 1) {
+      const r = await fh.read(head, 8, 8, pos + 8);
+      if (r.bytesRead < 8) break;
+      size = Number(head.readBigUInt64BE(8));
+      hdr = 16;
+    } else if (size === 0) {
+      size = fileSize - pos;
+    }
+    if (!Number.isFinite(size) || size < hdr || pos + size > fileSize) break;
+    boxes.push({ type, start: pos, end: pos + size, hdr });
+    pos += size;
+  }
+  return boxes;
+}
+
+/** 在一段已读入内存的 buf 里遍历子 box，返回带【文件绝对偏移】的列表 */
+function walk(buf, base, start, end) {
+  const out = [];
+  let pos = start;
+  while (pos + 8 <= end) {
+    const o = pos - base;
+    if (o < 0 || o + 8 > buf.length) break;
+    let size = buf.readUInt32BE(o);
+    const type = buf.toString('latin1', o + 4, o + 8);
+    let hdr = 8;
+    if (size === 1) {
+      if (o + 16 > buf.length) break;
+      size = Number(buf.readBigUInt64BE(o + 8));
+      hdr = 16;
+    } else if (size === 0) {
+      size = end - pos;
+    }
+    if (!Number.isFinite(size) || size < hdr || pos + size > end) break;
+    out.push({ type, start: pos, end: pos + size, hdr });
+    pos += size;
+  }
+  return out;
+}
+
+async function readRange(fh, start, end) {
+  const len = end - start;
+  if (len <= 0 || len > MAX_MOOF * 4) return null;
+  const buf = Buffer.alloc(len);
+  const { bytesRead } = await fh.read(buf, 0, len, start);
+  return bytesRead === len ? buf : null;
+}
+
+/** moov -> trak -> mdia -> mdhd.timescale，tfdt 的时间单位 */
+function timescaleOf(moovBuf, base, hdr) {
+  const outer = walk(moovBuf, base, base + hdr, base + moovBuf.length);
+  for (const trak of outer.filter((b) => b.type === 'trak')) {
+    const mid = walk(moovBuf, base, trak.start + trak.hdr, trak.end);
+    for (const mdia of mid.filter((b) => b.type === 'mdia')) {
+      const inner = walk(moovBuf, base, mdia.start + mdia.hdr, mdia.end);
+      const mdhd = inner.find((b) => b.type === 'mdhd');
+      if (!mdhd) continue;
+      const p = mdhd.start + mdhd.hdr - base;
+      if (p + 24 > moovBuf.length) continue;
+      const ver = moovBuf[p];
+      const at = p + 4 + (ver === 1 ? 16 : 8);
+      if (at + 4 > moovBuf.length) continue;
+      const ts = moovBuf.readUInt32BE(at);
+      if (ts > 0) return ts;
+    }
+  }
+  return 0;
+}
+
+/** moof -> mfhd.sequenceNumber 的字段位置（拼流后要从 1 重新编号） */
+function seqNoOffset(moofBuf, base, hdr) {
+  const outer = walk(moofBuf, base, base + hdr, base + moofBuf.length);
+  const mfhd = outer.find((b) => b.type === 'mfhd');
+  if (!mfhd) return null;
+  const at = mfhd.start + mfhd.hdr + 4 - base;   // fullbox 头 4 字节
+  if (at < 0 || at + 4 > moofBuf.length) return null;
+  return at + base;
+}
+
+/** moof -> traf -> tfdt，收集每个轨道的时间戳字段位置（拼流时要归零） */
+function tfdtOf(moofBuf, base, hdr) {
+  const out = [];
+  const outer = walk(moofBuf, base, base + hdr, base + moofBuf.length);
+  for (const traf of outer.filter((b) => b.type === 'traf')) {
+    const kids = walk(moofBuf, base, traf.start + traf.hdr, traf.end);
+    for (const tfdt of kids.filter((b) => b.type === 'tfdt')) {
+      const p = tfdt.start + tfdt.hdr - base;
+      if (p + 8 > moofBuf.length) return null;
+      const ver = moofBuf[p];
+      const at = p + 4;
+      let dts;
+      if (ver === 0) {
+        if (at + 4 > moofBuf.length) return null;
+        dts = moofBuf.readUInt32BE(at);
+      } else if (ver === 1) {
+        if (at + 8 > moofBuf.length) return null;
+        const big = moofBuf.readBigUInt64BE(at);
+        if (big > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+        dts = Number(big);
+      } else {
+        return null;
+      }
+      out.push({ off: at + base, ver, dts });   // 绝对文件偏移（拼流时相对 moof 起点换算）
+    }
+  }
+  return out.length ? out : null;
+}
+
+/* ---------- 索引构建 / 缓存 / 持久化 ---------- */
+
+async function buildIndex(abs, st) {
+  const fh = await fsp.open(abs, 'r');
+  try {
+    const boxes = await scanTopBoxes(fh, st.size);
+    const moov = boxes.find((b) => b.type === 'moov');
+    const moofAt = boxes.map((b, i) => (b.type === 'moof' ? i : -1)).filter((i) => i >= 0);
+    if (!moov || moofAt.length < 2) return null;
+
+    const moovBuf = await readRange(fh, moov.start, moov.end);
+    if (!moovBuf) return null;
+    const timescale = timescaleOf(moovBuf, moov.start, moov.hdr);
+    if (!timescale) return null;
+
+    // 初始化头：ftyp / moov / free 等（sidx/ssix 描述的是原文件布局，拼流后失效，排除）
+    const header = boxes.slice(0, moofAt[0])
+      .filter((b) => b.type !== 'sidx' && b.type !== 'ssix')
+      .map((b) => [b.start, b.end]);
+    if (!header.some(([s, e]) => s <= moov.start && e >= moov.end)) return null;
+
+    const frags = [];
+    for (let k = 0; k < moofAt.length; k++) {
+      const b = boxes[moofAt[k]];
+      if (b.end - b.start > MAX_MOOF) return null;
+      const end = k + 1 < moofAt.length ? boxes[moofAt[k + 1]].start : st.size;
+      if (end <= b.end) return null;
+      const buf = await readRange(fh, b.start, b.end);
+      if (!buf) return null;
+      const tf = tfdtOf(buf, b.start, b.hdr);
+      const seq = seqNoOffset(buf, b.start, b.hdr);
+      if (!tf || seq === null) return null;
+      frags.push({ s: b.start, m: b.end, e: end, seq, tf });
+    }
+
+    // 每个轨道独立归零基准；时间轴用第一轨（通常是视频轨）
+    const base = frags[0].tf.map((t) => t.dts);
+    for (const f of frags) {
+      if (f.tf.length !== base.length) return null;
+      f.ms = Math.round((f.tf[0].dts - base[0]) * 1000 / timescale);
+    }
+    if (frags.some((f, i) => i && f.ms < frags[i - 1].ms)) return null;
+
+    return {
+      v: INDEX_VER, sig: sigOf(st), timescale,
+      file: abs,   // 侧车清理时用来判断原录像是否还在
+      header, frags,
+      durMs: frags[frags.length - 1].ms + 1000,
+    };
+  } finally {
+    await fh.close();
+  }
+}
+
+function valid(idx, sig) {
+  return !!idx && idx.v === INDEX_VER && idx.sig === sig &&
+    Array.isArray(idx.header) && idx.header.length > 0 &&
+    Array.isArray(idx.frags) && idx.frags.length >= 2 &&
+    idx.frags.every((f) => Number.isFinite(f.s) && Number.isFinite(f.m) &&
+      Number.isFinite(f.e) && Number.isFinite(f.seq) &&
+      f.e > f.m && f.m > f.s && Array.isArray(f.tf) && f.tf.length);
+}
+
+/** 取索引：内存 -> 磁盘侧车 -> 现场构建（同文件并发去重）。结构不合规返回 null */
+async function getIndex(cfg, abs, st) {
+  if (!st || !st.isFile() || st.size < 64) return null;
+  if (Date.now() - st.mtimeMs < WRITING_MS) return null;   // 还在录的段交给引擎
+  const sig = sigOf(st);
+  const hit = MEM.get(abs);
+  if (hit && hit.sig === sig && valid(hit.idx, sig)) return hit.idx;
+
+  if (BUILDING.has(abs)) return BUILDING.get(abs);
+  const job = (async () => {
+    const side = sidecar(cfg, abs);
+    if (side) {
+      try {
+        const raw = JSON.parse(await fsp.readFile(side, 'utf8'));
+        if (valid(raw, sig)) { memo(abs, sig, raw); return raw; }
+      } catch (_) {}
+    }
+
+    let idx = null;
+    try { idx = await buildIndex(abs, st); } catch (_) {}
+    if (!valid(idx, sig)) return null;
+    memo(abs, sig, idx);
+    if (side) {
+      try {
+        await fsp.mkdir(path.dirname(side), { recursive: true });
+        await fsp.writeFile(side, JSON.stringify(idx));
+      } catch (_) {}   // 侧车写不了不影响内存索引
+    }
+    return idx;
+  })().finally(() => BUILDING.delete(abs));
+  BUILDING.set(abs, job);
+  return job;
+}
+
+/** 二分查找落点分片（最后一个 <= fromMs），越界返回 null 让调用方回退引擎 */
+function fragmentAt(idx, fromMs) {
+  const frags = idx.frags;
+  if (fromMs > idx.durMs + 2000) return -1;
+  let lo = 0, hi = frags.length - 1, at = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (frags[mid].ms <= fromMs) { at = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return at;
+}
+
+/* ---------- 虚拟流：文件头 + 精确落点起的原始字节 ---------- */
+
+function waitDrain(res) {
+  return new Promise((resolve) => {
+    if (res.destroyed || res.writableEnded) return resolve(false);
+    const done = (v) => { res.removeListener('drain', ok); res.removeListener('close', bye); resolve(v); };
+    const ok = () => done(true);
+    const bye = () => done(false);
+    res.once('drain', ok);
+    res.once('close', bye);
+  });
+}
+
+async function put(res, buf) {
+  if (res.destroyed || res.writableEnded) return false;
+  if (res.write(buf)) return true;
+  return waitDrain(res);
+}
+
+/**
+ * 把虚拟流写进 HTTP 响应。
+ * fromMs / durationSec 都是「相对本段开头」；durationSec<=0 表示推到文件尾。
+ * 返回 false = 没写出任何响应（调用方可安全回退引擎）；true = 响应已接管。
+ */
+async function streamIndexed(res, abs, idx, fromMs, durationSec) {
+  const at = fragmentAt(idx, fromMs);
+  if (at < 0) return false;
+  const endMs = durationSec > 0 ? fromMs + durationSec * 1000 : Infinity;
+  const base = idx.frags[at].tf.map((t) => t.dts);
+
+  let fh;
+  try { fh = await fsp.open(abs, 'r'); } catch (_) { return false; }
+
+  let started = false;
+  try {
+    // 结构全部预检通过后才 writeHead；此后出错只能收尾，不能回退
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Cache-Control': 'private, max-age=300',
+      // 刻意不声明 Accept-Ranges：这是按落点即时拼出来的流，与引擎 /get 一致
+    });
+    started = true;
+
+    for (const [s, e] of idx.header) {
+      const b = await readRange(fh, s, e);
+      if (!b || !(await put(res, b))) { res.end(); return true; }
+    }
+
+    for (let i = at; i < idx.frags.length; i++) {
+      if (res.destroyed || res.writableEnded) break;
+      if (idx.frags[i].ms >= endMs) break;
+      const f = idx.frags[i];
+      const moof = await readRange(fh, f.s, f.m);
+      if (!moof) break;
+      // tfdt 归零（时间轴 0 = 落点）+ mfhd 序号从 1 重编
+      // 只改 moof 里的这几个 4/8 字节，mdat 一个字节不动
+      const q = f.seq - f.s;
+      if (q >= 0 && q + 4 <= moof.length) moof.writeUInt32BE(1 + (i - at), q);
+      for (let t = 0; t < f.tf.length; t++) {
+        const info = f.tf[t];
+        const p = info.off - f.s;
+        const shifted = info.dts - base[t];
+        if (p < 0 || p + (info.ver === 1 ? 8 : 4) > moof.length || shifted < 0) break;
+        if (info.ver === 1) moof.writeBigUInt64BE(BigInt(shifted), p);
+        else moof.writeUInt32BE(shifted >>> 0, p);
+      }
+      if (!(await put(res, moof))) break;
+
+      // mdat 直接按字节范围流式转发，不进 JS 内存逐帧处理
+      if (f.e > f.m) {
+        const rs = fs.createReadStream(abs, { start: f.m, end: f.e - 1 });
+        for await (const chunk of rs) {
+          if (res.destroyed || res.writableEnded) { rs.destroy(); break; }
+          if (!(await put(res, chunk))) { rs.destroy(); break; }
+        }
+      }
+    }
+    if (!res.writableEnded && !res.destroyed) res.end();
+    return true;
+  } catch (e) {
+    if (!started) return false;
+    if (!res.writableEnded && !res.destroyed) res.end();
+    return true;
+  } finally {
+    try { await fh.close(); } catch (_) {}
+  }
+}
+
+/** 仅供测试 / 排障：清掉内存缓存 */
+function resetCache() { MEM.clear(); BUILDING.clear(); }
+
+/** 录像被回收时同步删掉它的索引侧车（不阻塞调用方） */
+function forget(cfg, abs) {
+  MEM.delete(abs);
+  const side = sidecar(cfg, abs);
+  if (side) fsp.unlink(side).catch(() => {});
+}
+
+let lastPrune = 0;
+/** 启动时/定期扫一遍侧车：原录像已不在的删掉，避免随保留天数无限堆积 */
+async function prune(cfg, force) {
+  const now = Date.now();
+  if (!force && now - lastPrune < 6 * 3600 * 1000) return 0;
+  lastPrune = now;
+  if (!cfg || !cfg.dataDir) return 0;
+  const dir = path.join(cfg.dataDir, 'rec-index');
+  let names;
+  try { names = await fsp.readdir(dir); } catch (_) { return 0; }
+  let removed = 0;
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue;
+    const p = path.join(dir, n);
+    let stale = false;
+    try {
+      const j = JSON.parse(await fsp.readFile(p, 'utf8'));
+      // 只判定孤儿，绝不在这里批量预热内存 —— 上万段录像会把内存吃满
+      stale = !j.file || !fs.existsSync(j.file);
+    } catch (_) { stale = true; }                            // 坏 JSON 也清掉
+    if (stale) {
+      try { await fsp.unlink(p); removed++; } catch (_) {}
+      if (removed % 50 === 0) await new Promise((r) => setImmediate(r));  // 别卡住事件循环
+    }
+  }
+  return removed;
+}
+
+module.exports = {
+  getIndex, buildIndex, fragmentAt, streamIndexed, resetCache, forget, prune,
+  // 内部函数导出供单元测试直接验证
+  _scanTopBoxes: scanTopBoxes, _walk: walk, _timescaleOf: timescaleOf,
+  _tfdtOf: tfdtOf, _seqNoOffset: seqNoOffset,
+};

@@ -1,0 +1,41 @@
+OneNVR 随包分发的第三方组件：FFmpeg
+========================================
+
+一、组件信息
+  文件        : server/media/ffmpeg
+  架构        : Linux x86_64 静态可执行文件（ELF 64-bit，无动态库依赖）
+  版本        : ffmpeg 20181210-g0e8eb07980（FFmpeg 4.1 分支）
+  随包体积    : 68,174,760 字节（约 65 MB）
+  获取来源    : npm 包 @ffmpeg-installer/linux-x64@4.1.0
+                https://registry.npmmirror.com/@ffmpeg-installer/linux-x64/-/linux-x64-4.1.0.tgz
+               上游静态构建：https://www.johnvansickle.com/ffmpeg/
+  编译参数含  : --enable-gpl --enable-libx264 --enable-libx265
+  随包原因    : 用于把 H.265/HEVC 摄像机码流按需转成 H.264，
+               让不支持 HEVC 的浏览器也能预览与回放。不转码时进程不会启动。
+
+二、许可
+  许可证      : GNU General Public License, Version 3 (GPLv3)
+  完整许可文本: 见同目录 FFMPEG-LICENSE.txt（含 GPLv3 全文）
+  原因        : 静态构建启用了 libx264 / libx265，二者按 GPL 授权。
+
+三、源码获取（GPLv3 第 6 条书面要约）
+  本应用分发的是 FFmpeg 的可执行文件，完整对应源码可通过以下任一方式获取：
+    1. FFmpeg 官方源码：https://ffmpeg.org/download.html
+    2. 上游静态构建及其构建脚本说明：https://www.johnvansickle.com/ffmpeg/
+    3. 本包所用二进制的原始分发包：
+       https://registry.npmmirror.com/@ffmpeg-installer/linux-x64/-/linux-x64-4.1.0.tgz
+  自本版本交付之日起三年内，可向本应用发布者索取完整对应源码的副本，
+  或以书面要约方式获取构建该二进制所需的配置与补丁。
+
+四、与本应用其它代码的关系
+  本应用仅在需要转码时通过命令行启动该独立可执行文件，
+  未链接 FFmpeg 的任何库，也未把 FFmpeg 代码并入自研源码。
+  自研的 Node 服务、前端页面，以及随包分发的 MediaMTX（MIT）、
+  hls.js（Apache-2.0）均保持各自原有许可。
+
+五、商业化提示（重要）
+  GPLv3 允许商业分发，但分发 GPL 二进制需同时履行许可义务：
+  随附许可文本、提供源码获取途径、不得对二进制附加额外限制。
+  若后续要改成不附带 GPL 义务的授权模式，可更换为不含 GPL
+  编解码器的 LGPL 构建（需自行提供可用的 H.264 编码器，如 OpenH264）。
+  发布前请结合自身授权协议与法务意见复核。

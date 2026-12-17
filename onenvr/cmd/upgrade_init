@@ -1,0 +1,24 @@
+#!/bin/bash
+# 升级前调用。升级保留录像、通道配置与账号；数据库结构在服务启动时自动迁移。
+#
+# 额外做一份 nvr.conf 快照：部分 fnOS 覆盖安装会把 ${TRIM_PKGETC} 当作全新应用
+# 重置，或先跑 install_callback 重写配置。upgrade_callback 会用这份快照补齐。
+set -u
+
+CONF="${TRIM_PKGETC:-/tmp/nvr-etc}/nvr.conf"
+VAR_DIR="${TRIM_PKGVAR:-/tmp/nvr-var}"
+BACKUP="$VAR_DIR/nvr.conf.preupgrade"
+
+if [ -f "$CONF" ]; then
+  mkdir -p "$VAR_DIR" 2>/dev/null || true
+  if cp -f "$CONF" "$BACKUP" 2>/dev/null; then
+    echo "[nvr] 升级前已备份配置：$BACKUP"
+  else
+    echo "[nvr] 配置备份失败（不影响升级）：$CONF"
+  fi
+else
+  echo "[nvr] 未发现已有配置，按全新安装处理。"
+fi
+
+echo "[nvr] 升级准备：通道配置、账号与录像数据均会保留。"
+exit 0

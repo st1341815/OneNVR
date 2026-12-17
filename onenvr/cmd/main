@@ -1,0 +1,276 @@
+#!/bin/bash
+# OneNVR —— FPK 生命周期脚本（宿主直跑，无 Docker）
+#
+# fnOS 调用： cmd/main start | stop | status
+#
+# 结构：
+#   ${TRIM_APPDEST}/server/      程序本体（Node 服务 + 前端 + MediaMTX 二进制）
+#   ${TRIM_PKGVAR}/              运行时数据（SQLite 库、日志、录像索引）
+#   ${TRIM_PKGETC}/nvr.conf      配置真源（录像目录、时区、管理员）
+#
+# 说明：
+#   - 数据库用 Node 22 内置 SQLite，不需要 MariaDB，也不需要编译原生模块
+#   - 流媒体引擎是 MediaMTX（MIT 许可），随包分发，不联网下载
+#   - H.265 转码器是 FFmpeg 静态构建（GPLv3，许可见 server/media/FFMPEG-LICENSE.txt）
+#     只在用户点「转码播放」时按需启动；缺失时只是不能转码，录像与回放不受影响
+
+set -u
+
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
+APP_NAME="nvr"
+PORT="$(nvr_access_port)"
+NODEJS_DIR="/var/apps/nodejs_v22/target/bin"
+NODE_BIN="$(command -v node 2>/dev/null || echo "$NODEJS_DIR/node")"
+
+APPDIR="${TRIM_APPDEST:-.}"
+SERVER_DIR="$APPDIR/server"
+VAR_DIR="${TRIM_PKGVAR:-/tmp/nvr-var}"
+PID_DIR="$VAR_DIR"
+PID_FILE="$PID_DIR/nvr.pid"
+BOOT_LOG="$VAR_DIR/nvr.boot"
+
+mkdir -p "$VAR_DIR" 2>/dev/null || true
+
+running_pid() {
+  if [ -f "$PID_FILE" ]; then
+    local p
+    p=$(cat "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+    rm -f "$PID_FILE" 2>/dev/null
+  fi
+  return 1
+}
+
+health_ok() {
+  local i
+  for i in $(seq 1 30); do
+    if "$NODE_BIN" -e "
+      const http=require('http');
+      const r=http.get({host:'127.0.0.1',port:$PORT,path:'/api/health',timeout:2000},res=>{
+        let s='';res.on('data',d=>s+=d).on('end',()=>process.exit(res.statusCode===200?0:1));
+      });
+      r.on('error',()=>process.exit(1));
+      r.on('timeout',()=>{r.destroy();process.exit(1)});
+    " >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# 以包用户身份拉起长期服务。
+# run-as=package 下本脚本已以 nvr 运行，走 else 分支（与改造前完全一致）；
+# 仅当被 root 调起时（老固件/手工执行）才用 runuser 降权，避免 Web 服务长期 root
+# ——这是飞牛上架的一票否决项。内层 shell 负责后台化并回报 node 真实 pid，
+# 保证 PID_FILE 记录的是 node 本身，stop() 能准确回收，不留孤儿进程占端口。
+launch_node() {
+  local log="$1"; shift
+  local cur target
+  cur="$(id -un 2>/dev/null || printf '%s' "${TRIM_RUN_USERNAME:-unknown}")"
+  target="${TRIM_USERNAME:-nvr}"
+  if [ "$cur" = "root" ] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$target" -- bash -c '
+      log="$1"; shift
+      nohup "$@" >> "$log" 2>&1 &
+      echo $!
+    ' _ "$log" "$@"
+  else
+    nohup "$@" >> "$log" 2>&1 &
+    echo $!
+  fi
+}
+
+start() {
+  nvr_stage "start 被调用（版本 ${TRIM_APPVER:-未知}）"
+
+  # 降权后数据目录必须由应用用户可写。全新安装时 fnOS 会把 ${TRIM_PKGVAR} 属主
+  # 设为 privilege 里声明的 nvr 用户，正常放行；只有从旧 root 版升级上来的测试机
+  # 才会残留 root 属主文件。这里明确拦截并给出修复命令，避免数据库静默写失败。
+  if [ -d "$VAR_DIR" ] && [ ! -w "$VAR_DIR" ]; then
+    fatal "数据目录不可写：$VAR_DIR 。若为旧版升级，请在飞牛终端执行：chown -R ${TRIM_USERNAME:-nvr}:${TRIM_GROUPNAME:-nvr} '$VAR_DIR' '$CONF_DIR'"
+  fi
+
+  if [ ! -x "$NODE_BIN" ]; then
+    fatal "未找到飞牛托管的 Node 运行时(nodejs_v22)：$NODE_BIN 。请在应用中心确认 nodejs_v22 已安装并启用。"
+  fi
+
+  local NODE_VER
+  NODE_VER="$("$NODE_BIN" -v 2>/dev/null)"
+  log "Node 运行时：$NODE_BIN ($NODE_VER)"
+
+  # 运行身份自检：确认服务不是以 root 长驻（上架红线），异常时明确写日志而非静默
+  local RUN_U RUN_G
+  RUN_U="$(id -un 2>/dev/null || printf '%s' "${TRIM_RUN_USERNAME:-未知}")"
+  RUN_G="$(id -gn 2>/dev/null || printf '%s' "${TRIM_RUN_GROUPNAME:-未知}")"
+  log "运行身份：$RUN_U:$RUN_G（应用用户 ${TRIM_USERNAME:-nvr}）"
+  if [ "$RUN_U" = "root" ]; then
+    log "提示：脚本被 root 调起，服务进程将通过 runuser 降到 ${TRIM_USERNAME:-nvr} 后启动。"
+  fi
+
+  if [ ! -f "$SERVER_DIR/src/index.js" ]; then
+    fatal "未找到程序入口 $SERVER_DIR/src/index.js（app.tgz 解压异常）。"
+  fi
+
+  # 配置
+  nvr_resolve conf
+
+  if [ -z "${VIDEO_DIR:-}" ]; then
+    # 优先用飞牛「文件管理 → 应用文件」可见的共享目录，其次用应用数据目录
+    local SHARE_FIRST="${TRIM_DATA_SHARE_PATHS%%:*}"
+    if [ -n "$SHARE_FIRST" ] && [ -d "$SHARE_FIRST" ] && [ -w "$SHARE_FIRST" ]; then
+      VIDEO_DIR="$SHARE_FIRST/video"
+    else
+      VIDEO_DIR="$VAR_DIR/video"
+    fi
+    log "未指定录像目录，使用飞牛默认：$VIDEO_DIR"
+  fi
+  mkdir -p "$VIDEO_DIR" 2>/dev/null || true
+  if [ ! -d "$VIDEO_DIR" ]; then
+    fatal "录像目录不存在且无法创建：$VIDEO_DIR 。请在飞牛「文件管理」创建共享文件夹后重新配置。"
+  fi
+  if [ ! -w "$VIDEO_DIR" ]; then
+    fatal "录像目录不可写：$VIDEO_DIR 。若为旧版升级，请在飞牛终端执行：chown -R ${TRIM_USERNAME:-nvr}:${TRIM_GROUPNAME:-nvr} '$VIDEO_DIR'；否则请检查该共享文件夹权限。"
+  fi
+
+  # 时区
+  if [ -n "${TIMEZONE:-}" ] && [ "$TIMEZONE" != "auto" ]; then
+    export TZ="$TIMEZONE"
+    log "时区：$TZ"
+  fi
+
+  # 流媒体引擎
+  local MTX_BIN="$SERVER_DIR/media/mediamtx"
+  if [ -f "$MTX_BIN" ]; then
+    # fnpack 在 Windows 上打包会丢掉执行位，这里补上并校验
+    chmod +x "$MTX_BIN" 2>/dev/null || true
+    if [ -x "$MTX_BIN" ]; then
+      log "流媒体引擎：$MTX_BIN"
+    else
+      log "警告：流媒体引擎没有执行权限且无法修正（$MTX_BIN），实况与录像将不可用。"
+      log "      可在飞牛终端执行：chmod +x $MTX_BIN"
+    fi
+  else
+    log "警告：未找到 MediaMTX（$MTX_BIN），实况与录像将不可用。"
+  fi
+
+  # H.265 转码器（按需启动，缺失只影响转码播放）
+  local FF_BIN="$SERVER_DIR/media/ffmpeg"
+  if [ -f "$FF_BIN" ]; then
+    chmod +x "$FF_BIN" 2>/dev/null || true
+    if [ -x "$FF_BIN" ]; then
+      log "H.265 转码组件：$FF_BIN"
+    else
+      log "警告：转码组件没有执行权限且无法修正（$FF_BIN），H.265 只能提示改码流。"
+    fi
+  else
+    log "提示：未找到 FFmpeg（$FF_BIN），H.265 转码播放不可用，其它功能正常。"
+  fi
+
+  # 已在运行则先停
+  local old
+  old="$(running_pid)" && { log "已在运行（pid $old），先停止"; stop >/dev/null 2>&1 || true; }
+
+  export NVR_DATA_DIR="$VAR_DIR"
+  export NVR_VIDEO_DIR="$VIDEO_DIR"
+  export NVR_PORT="$PORT"
+  export NVR_MEDIAMTX_BIN="$MTX_BIN"
+  export NVR_FFMPEG_BIN="$FF_BIN"
+  # 网页「存储管理 / 网络配置」与向导共用的配置真源
+  export NVR_SETTINGS_FILE="$CONF"
+  export NVR_CONFIG="${TRIM_PKGETC:-/etc/nvr}/nvr.json"
+  # 其余配置键按 defaults.gen.sh 生成的 NVR_CONF_KEYS 清单统一注入为
+  # NVR_<键名>（与 settings.js 键名一一对应）。新增配置键不再需要改这里——
+  # 历史上"漏注入 4 个键"导致启动瞬间按内置默认值跑的 bug 已从结构上消除。
+  local k
+  for k in $NVR_CONF_KEYS; do
+    export "NVR_$k=${!k}"
+  done
+  export NODE_ENV=production
+  export NODE_PATH="$SERVER_DIR/node_modules"
+
+  nvr_stage "启动 NVR 服务"
+  cd "$SERVER_DIR" || fatal "无法进入 $SERVER_DIR"
+
+  local pid
+  pid="$(launch_node "$BOOT_LOG" "$NODE_BIN" src/index.js)"
+  case "$pid" in
+    ''|*[!0-9]*) fatal "无法取得服务进程号（launch_node 返回：${pid:-<空>}）" ;;
+  esac
+  echo "$pid" > "$PID_FILE"
+
+  sleep 2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    log "启动失败，最近日志："
+    tail -n 40 "$BOOT_LOG" 2>/dev/null
+    if grep -q "EADDRINUSE" "$BOOT_LOG" 2>/dev/null; then
+      log "原因：端口 $PORT 已被其他程序占用。"
+      log "      若安装过旧版录像机应用（nvr-shinobi），请先在应用中心停用或卸载它，再启动本应用。"
+    fi
+    fatal "NVR 服务未能保持运行，请查看 $BOOT_LOG"
+  fi
+  log "NVR 服务进程已启动（pid $pid）"
+
+  if health_ok; then
+    log "健康检查通过：http://127.0.0.1:$PORT/api/health"
+  else
+    log "警告：服务已启动但健康检查未通过，最近日志："
+    tail -n 30 "$BOOT_LOG" 2>/dev/null
+  fi
+
+  nvr_stage "启动完成，Web 端口 $PORT"
+  log "完成。Web 界面：http://<飞牛地址>:$PORT/"
+  log "日志：$BOOT_LOG"
+}
+
+stop() {
+  local pid
+  if pid="$(running_pid)"; then
+    log "停止 NVR 服务（pid $pid）"
+    kill "$pid" 2>/dev/null || true
+    local i
+    for i in $(seq 1 12); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE" 2>/dev/null
+
+  # 兜底：残留的 MediaMTX / FFmpeg 子进程（转码是按需拉起的，父进程被杀后可能孤儿）
+  pkill -f "$SERVER_DIR/media/mediamtx" 2>/dev/null || true
+  pkill -f "$SERVER_DIR/media/ffmpeg" 2>/dev/null || true
+
+  log "已停止"
+  return 0
+}
+
+status() {
+  if ! running_pid >/dev/null; then
+    exit 3
+  fi
+  # 进程在跑，但进一步确认引擎健康：探活失败（服务挂了）或 ok=false（引擎真死）→ 判停，
+  # 让 fnOS 调 start 把整个应用重启、从而拉起引擎。解析失败时保守返回 0，避免误重启。
+  "$NODE_BIN" -e "
+    const http=require('http');
+    const r=http.get({host:'127.0.0.1',port:$PORT,path:'/api/health',timeout:2000},res=>{
+      let s='';res.on('data',d=>s+=d).on('end',()=>{
+        try{const j=JSON.parse(s);process.exit(j.ok===true?0:3);}catch(e){process.exit(0);}
+      });
+    });
+    r.on('error',()=>process.exit(3));
+    r.on('timeout',()=>{r.destroy();process.exit(3)});
+  " >/dev/null 2>&1
+  exit $?
+}
+
+case "${1:-}" in
+  start)  start ;;
+  stop)   stop ;;
+  status) status ;;
+  *)      fatal "未知命令：${1:-<空>}（仅支持 start|stop|status）" ;;
+esac

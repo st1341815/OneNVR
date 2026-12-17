@@ -1,0 +1,69 @@
+#!/bin/bash
+# 一键构建 OneNVR 的 .fpk
+# 用法：bash build.sh [fnpack路径]   （默认 /usr/local/bin/fnpack）
+set -e
+cd "$(dirname "$0")"
+
+export PYTHONPATH=
+
+PKG=onenvr
+FN="${1:-/usr/local/bin/fnpack}"
+[ -x "$FN" ] || { echo "找不到 fnpack：$FN" >&2; exit 1; }
+
+echo "[1/6] 清理构建垃圾"
+find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find "$PKG" -name '*.pyc' -delete 2>/dev/null || true
+
+echo "[2/6] 校准权限"
+find "$PKG" -type d -exec chmod 755 {} +
+chmod 755 "$PKG"/cmd/*
+# 二进制必须保持可执行，别被下面的 644 一刀切掉
+find "$PKG" -type f ! -path "$PKG/cmd/*" -exec chmod 644 {} +
+chmod 755 "$PKG"/app/server/media/ffmpeg "$PKG"/app/server/media/mediamtx 2>/dev/null || true
+
+echo "[3/6] 校验运行时二进制（ffmpeg / mediamtx）"
+MEDIA="$PKG/app/server/media"
+for b in ffmpeg mediamtx; do
+    if [ ! -x "$MEDIA/$b" ]; then
+        echo "缺少可执行文件：$MEDIA/$b" >&2
+        echo "  从线上机拷：scp admin@10.0.0.1:/vol1/@appcenter/wangluonvr/server/media/$b $MEDIA/" >&2
+        exit 1
+    fi
+done
+if ! (cd "$MEDIA" && sha256sum -c mediamtx.sha256 >/dev/null 2>&1); then
+    echo "mediamtx 校验和不匹配（$MEDIA/mediamtx.sha256）" >&2; exit 1
+fi
+echo "   ok  $(du -h "$MEDIA/ffmpeg" | cut -f1) ffmpeg · $(du -h "$MEDIA/mediamtx" | cut -f1) mediamtx（sha256 已核对）"
+
+echo "[4/6] 校验 manifest"
+grep -q '^\[' "$PKG/manifest" && { echo "manifest 里出现 [section]，飞牛不认" >&2; exit 1; }
+for k in appname version display_name desc source platform maintainer \
+         desktop_uidir desktop_applaunchname ctl_stop checkport service_port; do
+    grep -qE "^${k}[[:space:]]*=" "$PKG/manifest" || { echo "manifest 缺少 $k" >&2; exit 1; }
+done
+MAN_VER="$(awk '/^version[[:space:]]*=/{print $3; exit}' "$PKG/manifest")"
+echo "   ok  manifest version = $MAN_VER"
+
+echo "[5/6] 校验 JSON 配置"
+for f in "$PKG/config/privilege" "$PKG/config/resource" $(ls "$PKG"/config/*.json 2>/dev/null); do
+    [ -f "$f" ] || { echo "缺少 $f" >&2; exit 1; }
+    python3 -c "import json,sys;json.load(open(sys.argv[1],encoding='utf-8'))" "$f" \
+        || { echo "JSON 非法：$f" >&2; exit 1; }
+    echo "   ok  $f"
+done
+
+echo "[6/6] 自检脚本"
+if command -v node >/dev/null 2>&1; then
+    node --test --test-reporter=tap test/selftest.js | tail -5
+else
+    echo "   (本机没有 node，跳过 node 自检)"
+fi
+
+echo "[build] fnpack build"
+rm -f "$PKG"/*.fpk *.fpk 2>/dev/null || true
+"$FN" build -d "$PKG" --nosign
+
+FK=$(ls -t ./onenvr.fpk "$PKG"/*.fpk 2>/dev/null | head -1)
+[ -n "$FK" ] || { echo "构建失败：没有产出 .fpk" >&2; exit 1; }
+mkdir -p dist && mv "$FK" dist/
+echo "BUILD_OK  dist/$(basename "$FK")  ($(du -h "dist/$(basename "$FK")" | cut -f1))"

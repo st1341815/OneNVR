@@ -1,0 +1,50 @@
+#!/bin/bash
+# 配置回调：用户在「应用设置」(wizard/config) 修改录像目录 / 时区 / 单段时长，
+# 或重置管理员密码后触发。修改需重启应用生效。
+set -u
+
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
+OLD_VIDEO_DIR=""
+OLD_SEG=""
+if [ -f "$CONF" ]; then
+  OLD_VIDEO_DIR="$(sed -n 's/^VIDEO_DIR=//p' "$CONF" | head -n1 | tr -d '\r')"
+  OLD_SEG="$(sed -n 's/^SEGMENT_MINUTES=//p' "$CONF" | head -n1 | tr -d '\r')"
+fi
+
+nvr_resolve wizard
+nvr_guard_wizard_defaults "auto" "5"   # 只改密码 / 没动这两项时，别被表单静态默认值重置
+
+if ! nvr_write_conf; then
+  log "写入 $CONF 失败"
+  exit 1
+fi
+
+case "${wizard_admin_mode:-keep}" in
+  set)
+    if [ -n "${wizard_admin_pass:-}" ]; then
+      # 用安装时设定的用户名，不能写死 admin：否则改了用户名的机器会凭空多出一个 admin 账号
+      nvr_init_admin "${ADMIN_USER:-admin}" "${wizard_admin_pass}" 1
+    else
+      log "选择了重置密码但未填写新密码，已跳过"
+    fi
+    ;;
+esac
+
+nvr_write_desktop_config
+
+log "配置已更新 $CONF"
+log "  录像目录=${VIDEO_DIR:-<默认>}  时区=$TIMEZONE  单段=${SEGMENT_MINUTES}分钟"
+
+if [ "$OLD_VIDEO_DIR" != "$VIDEO_DIR" ]; then
+  if [ -n "$OLD_VIDEO_DIR" ]; then
+    log "⚠️ 录像目录已由 $OLD_VIDEO_DIR 改为 ${VIDEO_DIR:-默认目录}；旧录像不会自动迁移，需要保留请手动搬移。"
+  else
+    log "ℹ️ 已启用自定义录像目录，历史录像仍留在原目录（不会自动迁移）。"
+  fi
+fi
+if [ -n "$OLD_SEG" ] && [ "$OLD_SEG" != "$SEGMENT_MINUTES" ]; then
+  log "ℹ️ 单段时长已变更，新的分段从下次录像开始时生效。"
+fi
+
+log "以上修改需重启应用生效：应用中心 → 本应用 → 停止 → 启动。"
