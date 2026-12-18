@@ -42,14 +42,24 @@ function binOf(cfg) {
 /**
  * 灵敏度 1..100 → scene 阈值。
  * 灵敏度越高，阈值越低，越容易被判成「有动静」。
- * 50（默认）约 0.19：能滤掉光照缓慢变化与压缩噪点，人走过基本必触发。
+ *
+ * ⚠️ 2.1.17 重新标定：ffmpeg 的 scene 分数是「整帧 luma 平均变化 / 255」，
+ * 不是「变化像素占比」。实测（320px / 3fps，本机 3 路 TP-Link 子码流，2026-12-18）：
+ *   - 夜里静止画面（压缩噪点 + fps 重复帧）：0.004 ~ 0.009
+ *   - 白天客厅有人/电视（ch03）：段内最高 0.05 ~ 0.14
+ *   - 大门早上光线/人影大变化（ch01）：0.5 ~ 1.0
+ * 旧映射 50 档给到 0.19（≈ 整帧平均变化 48/255），比真人走动高一两个数量级，
+ * 结果「开了侦测、人也在走」但一次都不触发 → 事件中心空、事件录像永远不启动。
+ * 新映射：1 → 0.05，50 → 0.0275，100 → 0.005（静噪之上、真人走动之下）。
  */
 function thresholdOf(sensitivity) {
-  // 注意不能用 `Number(x) || 50`：0 会被当成「没填」而变成 50，越界值就夹不住了
-  let s = Number(sensitivity);
+  // 注意不能用 `Number(x) || 50`：0 会被当成「没填」而变成 50，越界值就夹不住了；
+  // 但 null/空串（库里列没填）要按「默认 50 档」算，不能变成 0 再被夹到最不灵敏的 1 档
+  let s = (sensitivity === null || sensitivity === undefined || sensitivity === '')
+    ? NaN : Number(sensitivity);
   if (!Number.isFinite(s)) s = 50;
   s = Math.min(100, Math.max(1, s));
-  return Math.round((0.35 - (s / 100) * 0.32) * 1000) / 1000;
+  return Math.round((0.05 - (s / 100) * 0.045) * 10000) / 10000;
 }
 
 function buildArgs(url, sensitivity) {
@@ -152,15 +162,19 @@ function fire(st) {
   const now = nowFn();
   const newEpisode = now - st.lastHit > EPISODE_GAP_MS;
   st.lastHit = now;
-  if (!newEpisode) return;
-  if (now - st.lastEmit < MIN_EMIT_MS) return;
-  st.lastEmit = now;
-  st.lastEventAt = now;
-  st.hits++;
   const score = st.pendingScore || 0;
   st.pendingScore = 0;
+  // 【2.1.17】事件按段记（静默 12 秒才算新动作），但「保持录像」必须每次命中都刷新：
+  // 旧实现非新段直接 return，人一直在画面里走动超过 60 秒后 hold 过期 → 录像停掉，
+  // 明明画面还在动却「只录了一分钟」。
+  const emit = newEpisode && (now - st.lastEmit >= MIN_EMIT_MS);
+  if (emit) {
+    st.lastEmit = now;
+    st.lastEventAt = now;
+    st.hits++;
+  }
   try {
-    if (handler) handler(st.ch, { score, newEpisode: true, at: now });
+    if (handler) handler(st.ch, { score, newEpisode: emit, at: now });
   } catch (e) {
     log.warn('移动侦测回调失败：' + e.message);
   }

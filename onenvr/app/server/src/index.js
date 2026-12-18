@@ -549,7 +549,9 @@ async function main() {
   let lastKick = 0;
   motion.setHandler((ch, info) => {
     try {
-      alerts.motion(cfg, ch, info.score);
+      // 事件只按段记（info.newEpisode）；但 hold 每帧命中都要刷新，
+      // 否则人一直在画面里时录像只录第一分钟就断了（2.1.17）。
+      if (info.newEpisode) alerts.motion(cfg, ch, info.score);
       scheduler.noteMotion(mediamtx.pathName(ch, 'main'));
       // 保持时间每命中一次都要刷新，但不必每次都跑一遍计划评估
       if (Date.now() - lastKick > 5000) {

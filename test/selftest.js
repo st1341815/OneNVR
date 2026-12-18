@@ -810,6 +810,51 @@ test('rtsp-proxy: 开移动侦测的通道子码流常驻（否则侦测拉 _sub
   rtspProxy.setSpawnFactory(null);
 });
 
+/* ------------------------------------- 移动侦测阈值标定 / 事件分段（2.1.17） */
+
+test('motion: 阈值按实测重标定（50 档 0.0275，而不是永远命中不到的 0.19）', () => {
+  const motion = require('../onenvr/app/server/src/media/motion');
+  assert.strictEqual(motion.thresholdOf(50), 0.0275);
+  assert.strictEqual(motion.thresholdOf(100), 0.005);
+  assert.strictEqual(motion.thresholdOf(1), 0.0496);
+  assert.strictEqual(motion.thresholdOf(null), 0.0275, '空值按默认 50 档');
+  assert.strictEqual(motion.thresholdOf(999), 0.005, '越界夹住');
+  const args = motion.buildArgs('rtsp://127.0.0.1:8554/ch01_sub', 50).join(' ');
+  assert.ok(args.includes("gt(scene,0.0275)"), '滤镜参数要用新阈值');
+});
+
+test('motion: 持续走动每隔 12 秒才记一条事件，但每帧都要回调（刷新录像保持）', () => {
+  const motion = require('../onenvr/app/server/src/media/motion');
+  const seen = [];
+  let clock = 1000000;
+  motion.setClock(() => clock);
+  motion.setHandler((ch, info) => seen.push(Object.assign({ idx: ch.idx }, info)));
+
+  const st = motion.__test.createState({ id: 1, idx: 1, name: '大门', motion_sensitivity: 50 });
+  const hit = (score) => {
+    motion.__test.onLine(st, 'frame:1   pts:3   pts_time:1');
+    motion.__test.onLine(st, 'lavfi.scene_score=' + score);
+  };
+
+  hit(0.08);                                   // 第一帧 → 新事件
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].newEpisode, true);
+
+  clock += 2000; hit(0.09);                    // 同一段连续走动 → 只回调、不记事件
+  clock += 2000; hit(0.10);
+  assert.strictEqual(seen.length, 3, '每帧都要回调，录像 hold 才能一直续上');
+  assert.strictEqual(seen[1].newEpisode, false);
+  assert.strictEqual(seen[2].newEpisode, false);
+  assert.strictEqual(st.hits, 1, '连续走动只记 1 条事件，不刷屏');
+
+  clock += motion.EPISODE_GAP_MS + 1000; hit(0.07);   // 静默够久 → 新事件
+  assert.strictEqual(seen[seen.length - 1].newEpisode, true);
+  assert.strictEqual(st.hits, 2);
+
+  motion.setHandler(null);
+  motion.setClock(null);
+});
+
 /* ---------------------------------------------------------------- 日志 */
 
 test('logs: 倒序（最新在最上）+ 方括号时间戳按记录块切分', () => {
