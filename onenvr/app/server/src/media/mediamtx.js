@@ -30,6 +30,23 @@ let mediaDir = null;
 // 引擎是否可用：可能是本进程 spawn 的，也可能是复用的既有实例
 let engineReady = false;
 
+/**
+ * 「这一路现在到底该不该录」的唯一权威在调度器手里（计划时段 + 移动保持 + 手动录像），
+ * **不是 record_mode**：motion 模式在「计划是 motion 时段、但此刻没人动」时必须不录。
+ * 所以写配置（buildConfig / buildPathConf）时由这里回调问 scheduler.js。
+ *
+ * 【2.1.18 修】此前两处一律写 `record: record_mode !== 'off'`，于是 motion 模式的通道
+ * 「改一次通道 / 启停一次 / 引擎重启」就被重新下发成 record:true，而调度器的 applied
+ * 缓存里还记着 false（它以为已经按计划关掉了）→ 之后每轮 tick 都判定「状态一致」→
+ * 再也不纠正 → 这一路从此一直录。实测 2.1.17：ch01/ch03 从 12:08 连续录到 13:30
+ * （每路 50+ 段/小时），而事件表里一行都没有。
+ */
+let desiredResolver = null;
+function setDesiredResolver(fn) { desiredResolver = typeof fn === 'function' ? fn : null; }
+function desiredNow(name) {
+  try { return !!(desiredResolver && desiredResolver(name)); } catch (_) { return false; }
+}
+
 function y(v) {
   if (v === true) return 'yes';
   if (v === false) return 'no';
@@ -177,7 +194,7 @@ function buildConfig(cfg, channels) {
       lines.push('    recordSegmentDuration: ' + segDur);
       lines.push('    recordDeleteAfter: ' +
         (Number(ch.retention_days) || cfg.record.defaultRetentionDays) + 'd');
-      lines.push('    record: ' + (shouldRecord ? 'yes' : 'no'));
+      lines.push('    record: ' + (shouldRecord && desiredNow(name) ? 'yes' : 'no'));
       lines.push('');
     }
 
@@ -743,7 +760,7 @@ function buildPathConf(cfg, ch, profile) {
   conf.recordPartDuration = '1s';
   conf.recordSegmentDuration = segDur;
   conf.recordDeleteAfter = (Number(ch.retention_days) || cfg.record.defaultRetentionDays) + 'd';
-  conf.record = shouldRecord;
+  conf.record = shouldRecord && desiredNow(pathName(ch, profile));
   return conf;
 }
 
@@ -855,4 +872,5 @@ module.exports = {
   buildConfig, writeConfig, start, stop, isRunning, exists,
   ping, waitReady, applyConfig, rebuild, removeLivePaths, addChannelPaths, buildPathConf, setRecord, patchRecordRetention, listPaths, listConfigPaths, listRecordings,
   apiRequest, pathName, sourceOf, transcodeName, playbackName, publisherPaths,
+  setDesiredResolver,
 };

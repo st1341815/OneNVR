@@ -810,20 +810,24 @@ test('rtsp-proxy: 开移动侦测的通道子码流常驻（否则侦测拉 _sub
   rtspProxy.setSpawnFactory(null);
 });
 
-/* ------------------------------------- 移动侦测阈值标定 / 事件分段（2.1.17） */
+/* ------------------------------------- 移动侦测阈值标定 / 事件分段（2.1.17 / 2.1.18） */
 
-test('motion: 阈值按实测重标定（50 档 0.0275，而不是永远命中不到的 0.19）', () => {
+test('motion: 阈值按实测重标定（50 档 0.018、100 档 0.006）+ 滤镜每帧都吐分数', () => {
   const motion = require('../onenvr/app/server/src/media/motion');
-  assert.strictEqual(motion.thresholdOf(50), 0.0275);
-  assert.strictEqual(motion.thresholdOf(100), 0.005);
-  assert.strictEqual(motion.thresholdOf(1), 0.0496);
-  assert.strictEqual(motion.thresholdOf(null), 0.0275, '空值按默认 50 档');
-  assert.strictEqual(motion.thresholdOf(999), 0.005, '越界夹住');
+  assert.strictEqual(motion.thresholdOf(50), 0.018);
+  assert.strictEqual(motion.thresholdOf(100), 0.006);
+  assert.strictEqual(motion.thresholdOf(70), 0.0132);
+  assert.strictEqual(motion.thresholdOf(1), 0.0298);
+  assert.strictEqual(motion.thresholdOf(null), 0.018, '空值按默认 50 档');
+  assert.strictEqual(motion.thresholdOf(999), 0.006, '越界夹住');
   const args = motion.buildArgs('rtsp://127.0.0.1:8554/ch01_sub', 50).join(' ');
-  assert.ok(args.includes("gt(scene,0.0275)"), '滤镜参数要用新阈值');
+  // 2.1.18：阈值判断从滤镜搬到 node 侧 —— 滤镜必须放行每一帧（gte(scene,0)）
+  assert.ok(args.includes("select='gte(scene,0)'"), '滤镜要放行每一帧，分数在 node 侧比');
+  assert.ok(!args.includes('gt(scene,'), '不能再让滤镜按阈值过滤（那样看不到持续变化）');
+  assert.ok(args.includes('metadata=print:file=-'), '仍然要打印 scene 分数');
 });
 
-test('motion: 持续走动每隔 12 秒才记一条事件，但每帧都要回调（刷新录像保持）', () => {
+test('motion: 单帧尖峰不触发（电视换画面/灯闪），3 帧里 2 帧超阈才记事件；每帧回调刷新 hold', () => {
   const motion = require('../onenvr/app/server/src/media/motion');
   const seen = [];
   let clock = 1000000;
@@ -831,28 +835,65 @@ test('motion: 持续走动每隔 12 秒才记一条事件，但每帧都要回�
   motion.setHandler((ch, info) => seen.push(Object.assign({ idx: ch.idx }, info)));
 
   const st = motion.__test.createState({ id: 1, idx: 1, name: '大门', motion_sensitivity: 50 });
-  const hit = (score) => {
+  const frame = (score) => {
     motion.__test.onLine(st, 'frame:1   pts:3   pts_time:1');
     motion.__test.onLine(st, 'lavfi.scene_score=' + score);
   };
 
-  hit(0.08);                                   // 第一帧 → 新事件
+  for (let i = 0; i < 5; i++) frame(0.002);      // 静止（静噪底 0.0002~0.001）
+  frame(0.017);                                  // 单帧尖峰 = 客厅电视换画面的典型分数
+  for (let i = 0; i < 4; i++) frame(0.002);
+  assert.strictEqual(seen.length, 0, '单帧尖峰不算动静');
+  assert.strictEqual(st.hits, 0);
+
+  clock += 1000; frame(0.08);                    // 第 1 帧超阈 → 还要确认
+  assert.strictEqual(seen.length, 0, '只有一帧不能触发，要 3 帧确认窗口');
+  clock += 1000; frame(0.09);                    // 3 帧里 2 帧超阈 → 确认
   assert.strictEqual(seen.length, 1);
   assert.strictEqual(seen[0].newEpisode, true);
+  assert.strictEqual(st.hits, 1);
 
-  clock += 2000; hit(0.09);                    // 同一段连续走动 → 只回调、不记事件
-  clock += 2000; hit(0.10);
-  assert.strictEqual(seen.length, 3, '每帧都要回调，录像 hold 才能一直续上');
+  clock += 2000; frame(0.10);                    // 同一段连续走动 → 只回调、不记事件
+  assert.strictEqual(seen.length, 2, '每帧都要回调，录像 hold 才能一直续上');
   assert.strictEqual(seen[1].newEpisode, false);
-  assert.strictEqual(seen[2].newEpisode, false);
   assert.strictEqual(st.hits, 1, '连续走动只记 1 条事件，不刷屏');
 
-  clock += motion.EPISODE_GAP_MS + 1000; hit(0.07);   // 静默够久 → 新事件
+  clock += motion.EPISODE_GAP_MS + 1000; frame(0.07);   // 静默够久 → 新事件
   assert.strictEqual(seen[seen.length - 1].newEpisode, true);
   assert.strictEqual(st.hits, 2);
 
+  const stats = motion.__test.scoreStats(st.samples);
+  assert.ok(stats.n > 0 && stats.max >= 0.1, 'status 里要有分数分布（p50/p95/max）');
+
   motion.setHandler(null);
   motion.setClock(null);
+});
+
+test('mediamtx: 路径重建时 record 听调度器的（motion 模式不能自己写 true，否则一路长录）', () => {
+  const mt = require('../onenvr/app/server/src/media/mediamtx');
+  const cfg = {
+    videoDir: '/tmp/v', dataDir: '/tmp', logDir: '/tmp',
+    record: { segmentMinutes: 1, defaultRetentionDays: 30 },
+    mediamtx: { rtspPort: 8554, rtmpPort: 1935, apiPort: 9997, hlsPort: 8888 },
+    rtspProxy: true,
+  };
+  const ch = {
+    idx: 1, enabled: 1, main_url: 'rtsp://a/1', sub_url: 'rtsp://a/1s',
+    record_mode: 'motion', retention_days: 7,
+  };
+
+  // 没有调度器（开机、没人动）→ motion 模式必须 record=false，否则就是「改一次通道就一直录」
+  assert.strictEqual(mt.buildPathConf(cfg, ch, 'main').record, false);
+  assert.strictEqual(mt.buildPathConf(cfg, ch, 'sub').record, false, '子码流永不录');
+
+  mt.setDesiredResolver((n) => n === 'ch01');   // 调度器说「这一路现在该录」
+  assert.strictEqual(mt.buildPathConf(cfg, ch, 'main').record, true);
+  assert.strictEqual(mt.buildPathConf(cfg, ch, 'sub').record, false);
+  const yml = mt.buildConfig(cfg, [ch]);
+  assert.ok(yml.includes('record: yes'), 'plan 文本同一个口径：desired=true 才写 yes');
+  mt.setDesiredResolver(null);
+  assert.ok(mt.buildConfig(cfg, [ch]).split('\n').filter((l) => l.trim() === 'record: yes').length === 0,
+    'desired 没人回答时一律 no');
 });
 
 /* ---------------------------------------------------------------- 日志 */

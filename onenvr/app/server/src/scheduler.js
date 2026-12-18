@@ -39,6 +39,11 @@ const manual = new Map();    // path -> {until} 手动录像覆盖（0 = 一直�
 const motionHold = new Map(); // path -> 到期时间戳：移动侦测触发的临时录像
 const MOTION_HOLD_MS = 60 * 1000;   // 最后一次侦测后再录 60 秒，避免人刚走就断
 
+// 路径重建（改通道 / 启停通道 / 引擎重启）时，MediaMTX 的 record 字段由这里回答，
+// 不再由 record_mode 自己拍板 —— 否则 motion 模式一被重建就变成长录，且 applied 缓存
+// 会认为「已经关了」而永不纠正（2.1.18）。
+mt.setDesiredResolver((name) => desired.get(name) === true);
+
 // 录像健康快照：供 /api/system/info 暴露，便于前端/运维发现「该录没录」
 const health = {
   stalled: [],            // 应录但长时间没有新文件的通道号
