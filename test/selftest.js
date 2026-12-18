@@ -875,61 +875,126 @@ test('rtsp-proxy: 开移动侦测的通道子码流常驻（否则侦测拉 _sub
 
 /* ------------------------------------- 移动侦测阈值标定 / 事件分段（2.1.17 / 2.1.18） */
 
-test('motion: 阈值按实测重标定（50 档 0.018、100 档 0.006）+ 滤镜每帧都吐分数', () => {
+test('motion: 阈值按「变化像素占比」标定（50 档 0.75%、100 档 0.3%）+ 滤镜换成变化像素占比', () => {
   const motion = require('../onenvr/app/server/src/media/motion');
-  assert.strictEqual(motion.thresholdOf(50), 0.018);
-  assert.strictEqual(motion.thresholdOf(100), 0.006);
-  assert.strictEqual(motion.thresholdOf(70), 0.0132);
-  assert.strictEqual(motion.thresholdOf(1), 0.0298);
-  assert.strictEqual(motion.thresholdOf(null), 0.018, '空值按默认 50 档');
-  assert.strictEqual(motion.thresholdOf(999), 0.006, '越界夹住');
+  assert.strictEqual(motion.thresholdOf(50), 0.0075);
+  assert.strictEqual(motion.thresholdOf(100), 0.003);
+  assert.strictEqual(motion.thresholdOf(70), 0.0057);
+  assert.strictEqual(motion.thresholdOf(1), 0.0119);
+  assert.strictEqual(motion.thresholdOf(null), 0.0075, '空值按默认 50 档');
+  assert.strictEqual(motion.thresholdOf(999), 0.003, '越界夹住');
   const args = motion.buildArgs('rtsp://127.0.0.1:8554/ch01_sub', 50).join(' ');
-  // 2.1.18：阈值判断从滤镜搬到 node 侧 —— 滤镜必须放行每一帧（gte(scene,0)）
-  assert.ok(args.includes("select='gte(scene,0)'"), '滤镜要放行每一帧，分数在 node 侧比');
-  assert.ok(!args.includes('gt(scene,'), '不能再让滤镜按阈值过滤（那样看不到持续变化）');
-  assert.ok(args.includes('metadata=print:file=-'), '仍然要打印 scene 分数');
+  // 2.1.20：打分从 scene（整帧平均亮度变化）换成变化像素占比
+  assert.ok(args.includes('tblend=all_mode=difference'), '要逐像素求相邻帧差');
+  assert.ok(args.includes('lut=y='), '差值要二值化（差 >20/255 才算变化像素）');
+  assert.ok(args.includes('signalstats'), '用 signalstats 的 YAVG 当分数');
+  assert.ok(args.includes('metadata=print:key=lavfi.signalstats.YAVG'), '只打印 YAVG 一行，别刷屏');
+  assert.ok(!args.includes('scene'), '不能再依赖 scene 分数');
+  // 2.1.20：分数必须走 av_log 逐行 flush。`file=-` 是 AVIO 缓冲写 —— 实测连跑 160 秒
+  // stdout 一个字节都不出来，事件只能等 ffmpeg 退出才被处理（晚几分钟，录像拍不到人）。
+  assert.ok(!args.includes('file=-'), 'metadata print 不能再写 file=（AVIO 缓冲）');
+  assert.ok(args.includes('-loglevel info'), '走 av_log 就得开 info 级');
+  assert.ok(args.includes('-nostats'), '别让进度行淹掉分数行');
 });
 
-test('motion: 单帧尖峰不触发（电视换画面/灯闪），3 帧里 2 帧超阈才记事件；每帧回调刷新 hold', () => {
+test('motion: 实测噪声不触发、真活动触发，事件时间回溯到第一帧', () => {
   const motion = require('../onenvr/app/server/src/media/motion');
   const seen = [];
   let clock = 1000000;
   motion.setClock(() => clock);
   motion.setHandler((ch, info) => seen.push(Object.assign({ idx: ch.idx }, info)));
 
-  const st = motion.__test.createState({ id: 1, idx: 1, name: '大门', motion_sensitivity: 50 });
-  const frame = (score) => {
+  const st = motion.__test.createState({ id: 1, idx: 1, name: '主卧', motion_sensitivity: 70 });
+  const frame = (ratio) => {
+    clock += 333;
     motion.__test.onLine(st, 'frame:1   pts:3   pts_time:1');
-    motion.__test.onLine(st, 'lavfi.scene_score=' + score);
+    motion.__test.onLine(st, 'lavfi.signalstats.YAVG=' + (ratio * 255).toFixed(6));
+    return clock;
   };
 
-  for (let i = 0; i < 5; i++) frame(0.002);      // 静止（静噪底 0.0002~0.001）
-  frame(0.017);                                  // 单帧尖峰 = 客厅电视换画面的典型分数
-  for (let i = 0; i < 4; i++) frame(0.002);
-  assert.strictEqual(seen.length, 0, '单帧尖峰不算动静');
+  // 起流头两帧是解码器预热（IDR 前残帧），差值虚高，不能参与判定
+  frame(0.60); frame(0.60);
+  assert.strictEqual(st.samples.length, 0, '预热帧不进食谱/窗口');
+
+  // 主卧 68 秒静噪实测：p95 0.09%、max 0.22%（阈值 0.57%）→ 一帧都不该超
+  const noise = [0.0002, 0.0022, 0.0004, 0.0019, 0.0003, 0.0021,
+    0.0006, 0.0002, 0.0018, 0.0005, 0.0013, 0.0001];
+  for (const v of noise) frame(v);
+  assert.strictEqual(seen.length, 0, '静噪（含 0.22% 尖峰）不算动静');
   assert.strictEqual(st.hits, 0);
 
-  clock += 1000; frame(0.08);                    // 第 1 帧超阈 → 还要确认
-  assert.strictEqual(seen.length, 0, '只有一帧不能触发，要 3 帧确认窗口');
-  clock += 1000; frame(0.09);                    // 3 帧里 2 帧超阈 → 确认
-  assert.strictEqual(seen.length, 1);
-  assert.strictEqual(seen[0].newEpisode, true);
-  assert.strictEqual(st.hits, 1);
+  // 单帧尖峰（解码错帧 / 电视换画面 / 灯闪一下）：远超阈值也不该过 4/15 确认
+  frame(0.20);
+  for (let i = 0; i < 12; i++) frame(0.0002);
+  assert.strictEqual(seen.length, 0, '孤立单帧尖峰不算动静');
+  assert.strictEqual(st.hits, 0);
 
-  clock += 2000; frame(0.10);                    // 同一段连续走动 → 只回调、不记事件
-  assert.strictEqual(seen.length, 2, '每帧都要回调，录像 hold 才能一直续上');
-  assert.strictEqual(seen[1].newEpisode, false);
+  // 真人走动：ch03 客厅 13:00 实测连续 5~23 帧超阈（0.57%~4.87%）
+  let firstOver = 0;
+  const walk = [0.0119, 0.0109, 0.0084, 0.0096, 0.0094, 0.0057, 0.0012, 0.0000];
+  walk.forEach((v, i) => {
+    const t = frame(v);
+    if (i === 0) firstOver = t;
+  });
+  assert.strictEqual(st.hits, 1, '第 4 帧超阈时确认成立（同一段只记 1 条事件）');
+  assert.strictEqual(seen[0].newEpisode, true);
+  assert.strictEqual(seen[0].at, firstOver, '事件时间要回溯到这一串的第一帧，不能晚 1 秒');
+  assert.strictEqual(st.window.length, motion.CONFIRM_WINDOW, '窗口长度固定 15 帧（5 秒）');
+
+  // 同一段里继续走：每帧都回调（录像 hold 要一直续），但只记 1 条事件
+  const before = seen.length;
+  frame(0.02); frame(0.03);
+  assert.ok(seen.length > before, '每帧都要回调，录像 hold 才能一直续上');
   assert.strictEqual(st.hits, 1, '连续走动只记 1 条事件，不刷屏');
 
-  clock += motion.EPISODE_GAP_MS + 1000; frame(0.07);   // 静默够久 → 新事件
-  assert.strictEqual(seen[seen.length - 1].newEpisode, true);
-  assert.strictEqual(st.hits, 2);
+  // 静默够久再来一次 → 新事件
+  for (let i = 0; i < 4; i++) frame(0.0001);
+  clock += motion.EPISODE_GAP_MS + 1000;
+  frame(0.01); frame(0.01); frame(0.01); frame(0.01);
+  assert.strictEqual(st.hits, 2, '静默 12 秒后算新事件');
 
   const stats = motion.__test.scoreStats(st.samples);
-  assert.ok(stats.n > 0 && stats.max >= 0.1, 'status 里要有分数分布（p50/p95/max）');
+  assert.ok(stats.n > 0 && stats.max >= 0.19, 'status 里要有分数分布（p50/p95/max）');
+
+  // 2.1.20：分数行走 av_log，行首带 `[Parsed_metadata_6 @ 0x..] ` 前缀；
+  // 解码报错行不能当帧计数，要落进 stderr 供排障
+  const st2 = motion.__test.createState({ id: 2, idx: 2, name: '主卧', motion_sensitivity: 70 });
+  const pre = (s) => motion.__test.onLine(st2, '[Parsed_metadata_6 @ 0x7f124c092f80] ' + s);
+  pre('frame:0    pts:4       pts_time:1.333333');
+  pre('lavfi.signalstats.YAVG=0');
+  pre('frame:1    pts:5       pts_time:1.666667');
+  pre('lavfi.signalstats.YAVG=0');
+  motion.__test.onLine(st2, '[hevc @ 0x55bf5f6095c0] Could not find ref with POC 24');
+  pre('frame:2    pts:6       pts_time:2');
+  pre('lavfi.signalstats.YAVG=76.5');
+  assert.strictEqual(st2.frames, 3, '只数 pts_time 行');
+  assert.strictEqual(st2.samples.length, 1, '预热 2 帧之后的第一帧才进样本');
+  assert.strictEqual(st2.samples[0], 0.3);
+  assert.ok(st2.stderr.includes('Could not find ref'), '解码报错要留作排障');
 
   motion.setHandler(null);
   motion.setClock(null);
+});
+
+test('playback: 段按 events 打 type（回放页「仅事件录像」以前恒为空的死代码）', () => {
+  const pb = require('../onenvr/app/server/src/api/playback');
+  const t0 = D0 + 12 * H;   // 2026-03-10 12:00
+  db.get().run('INSERT INTO events (ts,channel_id,type,detail) VALUES (?,?,?,?)',
+    t0, ch1, 'motion', '画面变化（变化像素 1.2%）');
+  try {
+    assert.strictEqual(pb.motionHoldMs(), 60000, '保持时长跟 scheduler.MOTION_HOLD_MS 对齐');
+    const wins = pb.motionWindows(ch1, D0, D0 + 86400000);
+    assert.ok(wins.length >= 1, '当天的事件要能查到');
+    // 触发时刻起录的那一段（可能早 1 秒、跨 2 个段）→ 事件录像
+    assert.strictEqual(pb.overlapsAny(wins, t0 - 500, t0 + 60000), true);
+    assert.strictEqual(pb.overlapsAny(wins, t0 + 60000, t0 + 120000), true, 'hold 尾巴那段也算');
+    // 事件 5 分钟前的普通定时段 → 还是 timed
+    assert.strictEqual(pb.overlapsAny(wins, t0 - 300000, t0 - 240000), false);
+    // 换个通道查不到（不能把 1 路的事件标到 2 路上）
+    assert.strictEqual(pb.overlapsAny(pb.motionWindows(ch2, D0, D0 + 86400000), t0, t0 + 1000), false);
+  } finally {
+    db.get().run('DELETE FROM events WHERE ts=? AND channel_id=?', t0, ch1);
+  }
 });
 
 test('mediamtx: 路径重建时 record 听调度器的（motion 模式不能自己写 true，否则一路长录）', () => {

@@ -80,6 +80,38 @@ function parseTs(v) {
 }
 
 /**
+ * 【2.1.20】事件录像的时间窗。
+ *
+ * 以前 segments 接口压根不返回 `type`，前端 `s.type === 'motion' ? ... : 'timed'`
+ * 恒为假 —— 回放页选「仅事件录像」永远是空列表，看起来像「侦测啥也没干」。
+ * 现在按 events 表（type=motion）标：一次移动侦测触发后录像会保持到 scheduler
+ * 的 hold 到期（MOTION_HOLD_MS=60s），再留 5 秒余量吸收段边界。
+ */
+function motionHoldMs() {
+  try {
+    const v = Number(require('../scheduler').MOTION_HOLD_MS);
+    return v > 0 ? v : 60000;
+  } catch (_) { return 60000; }
+}
+
+/** 当天（含跨午夜余量）的移动侦测时间窗：[事件时刻, 事件时刻 + hold + 余量] */
+function motionWindows(channelId, fromTs, toTs) {
+  const span = motionHoldMs() + 5000;
+  try {
+    const rows = db.get().all(
+      "SELECT ts FROM events WHERE channel_id=? AND type='motion' AND ts>=? AND ts<=?",
+      Number(channelId), fromTs - span, toTs);
+    return rows.map((r) => [Number(r.ts), Number(r.ts) + span]);
+  } catch (_) { return []; }
+}
+
+/** 段与任一事件窗有交集 → 这一段是事件录像 */
+function overlapsAny(wins, start, end) {
+  for (const w of wins) if (start < w[1] && end > w[0]) return true;
+  return false;
+}
+
+/**
  * 【0.3.67】统计某月每天有多少录像段。跨天段同时计入起点日与终点日，
  * 否则次日 0 点后那十几分钟虽在 segments 里可见，日历上却不打点。
  */
@@ -570,6 +602,8 @@ function routes(app, deps) {
     const segs = await loadSegments(cfg, mtxPath);
 
     // 【0.3.67】按「与当天有交集」过滤并虚拟裁剪跨天段（见 dayVisibleSegments 注释）
+    const dayStart = new Date(date + 'T00:00:00').getTime();
+    const wins = motionWindows(ch.id, dayStart, dayStart + 86400000);
     const list = dayVisibleSegments(segs, date).map((s) => ({
       start: s.start,
       end: s.end,
@@ -578,6 +612,8 @@ function routes(app, deps) {
       name: s.name,
       raw: s.raw || '',
       local: !!s.local,
+      // 【2.1.20】事件录像标记：前端「仅事件录像」筛选靠这个字段（以前没有 → 恒空）
+      type: overlapsAny(wins, s.start, s.end) ? 'motion' : 'timed',
       // 时间轴坐标：相对当天 0 点的分钟数（裁剪后跨天段自动从 0 开始）
       beginMin: s.beginMin,
     }));
@@ -1122,7 +1158,9 @@ function proxyRecording(cfg, mtxPath, start, duration, req, res, download) {
 
 module.exports = { routes, loadSegments, scanDir, normalizeMtx, refineByNeighbor, knownBps, learnBps,
   planClip, ffmpegCut, segmentDuration, proxyRecording, pickPlaybackSource,
-  dayVisibleSegments, playbackOffsetMs, calendarDays };
+  dayVisibleSegments, playbackOffsetMs, calendarDays,
+  // 2.1.20：事件段打标（自测直接验这两个纯函数）
+  motionWindows, overlapsAny, motionHoldMs };
 // normalizeMtx / segmentDuration 导出供 test/playback-duration-check.js 回归「分段时长被算成 60 秒」
 // proxyRecording 导出供 test/playback-headers-check.js 做断连回归
 // pickPlaybackSource 导出供 test/playback-localfile-check.js 回归「本地文件优先」判定

@@ -108,7 +108,7 @@ onenvr/                  ← fnpack 打包源目录
     util/                http、log、smtp、s3（SigV4）、tar、secret、recovery、tls、jwt …
   app/server/public/     前端（index.html + app.js + monitor.js + CSS，无构建）
   app/server/tools/      init-admin.js、migrate-easynvr.js
-test/selftest.js         node --test 自检（38 项）
+test/selftest.js         node --test 自检（39 项）
 tools/                   旧 EasyNVR 录像迁移脚本（python3）
 build.sh                 一键构建 .fpk
 ```
@@ -119,14 +119,15 @@ build.sh                 一键构建 .fpk
 node --test test/selftest.js
 ```
 
-38 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
+39 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
 notify（平台识别与请求体、旧单 Webhook 迁移、多通道推送、留空密钥保持）、
 smtp（RFC 2047 主题 + base64 正文、与假服务器完整对话）、
 upstream（deadline 单独判、地址规整、状态机）、
 monitor（配置校验、断流首推→沉默→重推→恢复、每日日报、**日报内容项按勾选生成**）、
 tar（往返）、backup（生成 / 列表 / 读取 / 删除，含防穿越）、
 backup-json（恢复保留新增列、保护 `backup.*`、`cred.key` 随备份）、
-playback（MediaMTX 超时冷却）、recordingIndex（多轨 fMP4 索引 / 侧车缓存）、
+playback（MediaMTX 超时冷却 / 事件段打标）、recordingIndex（多轨 fMP4 索引 / 侧车缓存）、
+motion（变化像素占比阈值 / 15 帧确认 / 事件时间回溯 / 分数走 av_log 不被缓冲）、
 rtsp-proxy（僵死看门狗）、logs（倒序切块）。
 
 ## 监控口径

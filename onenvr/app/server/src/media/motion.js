@@ -1,17 +1,20 @@
 'use strict';
 
 /**
- * 移动侦测（场景变化检测）。
+ * 移动侦测（画面变化检测）。
  *
- * 做法：每个开了侦测的通道拉一路低帧率视频进 ffmpeg，用 scene 分数过滤帧，
- * 只有画面变化超过阈值时才往外吐一行 metadata。
+ * 做法：每个开了侦测的通道拉一路低帧率视频进 ffmpeg，量「变化像素占比」——
+ * 相邻两帧逐像素求绝对亮度差，差 >20/255 的像素记为「变了」，变了的像素占
+ * 全帧的比例就是分数。逐帧吐分数到 node 侧判定，超过阈值并连续确认才算事件。
  *
- * 两个关键取舍：
+ * 三个关键取舍：
  *  1. **从本机 MediaMTX 拉，而不是直连摄像机**。摄像机并发连接数通常只有 2~4 路，
  *     再开一路去侦测很可能把录像挤掉；本机引擎已经有一路了，这里复用即可。
- *  2. **一次「动作」只记一条事件**。连续有人走动时 scene 会一直超阈值，
+ *  2. **一次「动作」只记一条事件**。连续有人走动时分数会一直超阈值，
  *     若逐帧上报，事件中心和微信都会被刷爆。所以按「静默 12 秒」切分事件段：
  *     段内只更新保持时间，段结束再来才算新事件。
+ *  3. **2.1.20 起不再用 ffmpeg 的 scene 分数**（整帧平均亮度变化），改成
+ *     「变化像素占比」——理由见 thresholdOf 上面的实测对比。
  */
 
 const { spawn } = require('child_process');
@@ -22,8 +25,9 @@ const EPISODE_GAP_MS = 12 * 1000;   // 静默多久算一次新动作
 const MIN_EMIT_MS = 10 * 1000;      // 兜底下限（小于事件分段间隔，正常不会触发）
 const YIELD_MS = 3 * 1000;          // 启动失败后的首次重试间隔
 const MAX_BACKOFF_MS = 60 * 1000;
-const CONFIRM_WINDOW = 3;           // 判定窗口：最近 3 帧（fps=3 → 1 秒）
-const CONFIRM_HITS = 2;             // 窗口内至少 2 帧超阈才算「真动静」
+const CONFIRM_WINDOW = 15;          // 判定窗口：最近 15 帧（fps=3 → 5 秒）
+const CONFIRM_HITS = 4;             // 窗口内至少 4 帧超阈才算「真动静」（≈1.3 秒在动）
+const WARMUP_FRAMES = 2;            // 起流头几帧是解码器预热（IDR 前的残帧），不参与判定
 const SAMPLE_KEEP = 180;            // 留着最近 60 秒的分数分布（/api/motion/status 用）
 
 const procs = new Map();   // channelId -> 运行态
@@ -43,30 +47,26 @@ function binOf(cfg) {
 }
 
 /**
- * 灵敏度 1..100 → scene 阈值。
+ * 灵敏度 1..100 → 阈值（变化像素占比，0..1）。
  * 灵敏度越高，阈值越低，越容易被判成「有动静」。
  *
- * ⚠️ 2.1.17 重新标定：ffmpeg 的 scene 分数是「整帧 luma 平均变化 / 255」，
- * 不是「变化像素占比」。实测（320px / 3fps，本机 3 路 TP-Link 子码流，2026-12-18）：
- *   - 夜里静止画面（压缩噪点 + fps 重复帧）：0.004 ~ 0.009
- *   - 白天客厅有人/电视（ch03）：段内最高 0.05 ~ 0.14
- *   - 大门早上光线/人影大变化（ch01）：0.5 ~ 1.0
- * 旧映射 50 档给到 0.19（≈ 整帧平均变化 48/255），比真人走动高一两个数量级，
- * 结果「开了侦测、人也在走」但一次都不触发 → 事件中心空、事件录像永远不启动。
+ * ⚠️ 2.1.20 换指标并重新标定。旧指标是 ffmpeg 的 scene 分数（**整帧平均亮度变化**
+ * /255）—— 那是「全画面平均」，一幅 1080p 里只有一个人走动，平均下来几乎没有；
+ * 而 HEVC 子码流的解码错帧（`Could not find ref with POC`）反而能把整体亮度抖一大下。
+ * 2026-12-18 在本机三路 TP-Link（HEVC 子码流，320px / 3fps）同一批素材上的实测：
  *
- * ⚠️ 2.1.18 再标定一次。同一台机器上三路的**静噪差一个数量级**（实测 30 秒分布，
- * 灵敏度 70 / 旧阈值 0.0185）：
+ *   | 素材 | scene 指标 | 变化像素占比 |
+ *   |---|---|---|
+ *   | ch01 大门 静噪 | p95 0.66% / max 0.67% | p95 0.017% / max 0.031% |
+ *   | ch02 主卧 静噪 | p95 2.10% / max 2.64% | p95 0.091% / max 0.220% |
+ *   | ch03 客厅 静噪 | p95 1.65% / max 1.73% | p95 0.095% / max 0.206% |
+ *   | ch03 客厅 13:00 有人 | p95 0.71% / max 1.11% | p95 1.62% / max 4.87% |
  *
- *   | 通道 | 中位数 | p95 | 最大 | 超阈帧 |
- *   |---|---|---|---|---|
- *   | 01 大门（静止） | 0.0002 | 0.0063 | 0.0064 | 0/89 |
- *   | 02 主卧（有人走动） | 0.0012 | 0.0197 | 0.0257 | 9/85 |
- *   | 03 客厅（电视在放） | 0.0004 | 0.0170 | 0.0177 | 0/90 |
- *
- * 0.0185 压在客厅的噪声上沿正下方 —— 差 0.0008 就一次都不触发；而阈值为躲客厅的
- * 电视尖峰又不敢往下放。所以 2.1.18 把「抗尖峰」交给**连续帧确认**
- * （见 onLine：3 帧窗口里至少 2 帧超阈），阈值本身整体下调一档：
- * `1 → 0.030`、`50 → 0.018`、`100 → 0.006`（电视换画面只有单帧尖峰，过不了确认）。
+ * 旧指标下「客厅有人」的分数比「客厅静噪」还低（0.71% < 1.65%），信噪比 ≈1 ——
+ * 阈值怎么调都要么漏报要么误报；新指标静噪 max ≤0.22%、真活动 p95 1.6%/max 4.9%，
+ * 分离度 10~20 倍。所以阈值映射整体改成：
+ * `1 → 0.0120`、`50 → 0.0075`、`70 → 0.0057`、`100 → 0.0030`
+ * （最灵敏一档 0.3% 仍比实测静噪上沿 0.22% 高一截，再低就该天天误报了）。
  */
 function thresholdOf(sensitivity) {
   // 注意不能用 `Number(x) || 50`：0 会被当成「没填」而变成 50，越界值就夹不住了；
@@ -75,22 +75,33 @@ function thresholdOf(sensitivity) {
     ? NaN : Number(sensitivity);
   if (!Number.isFinite(s)) s = 50;
   s = Math.min(100, Math.max(1, s));
-  return Math.round((0.03 - (s / 100) * 0.024) * 10000) / 10000;
+  return Math.round((0.012 - (s / 100) * 0.009) * 10000) / 10000;
 }
 
 function buildArgs(url, sensitivity) {
-  // 2.1.18：阈值判定搬到 node 侧（见 onLine），滤镜参数不再依赖灵敏度；
+  // 2.1.18 起阈值判定就在 node 侧（见 onLine），滤镜参数不再依赖灵敏度；
   // 形参保留只为兼容既有调用方与自检。
   void sensitivity;
   return [
-    '-hide_banner', '-loglevel', 'error',
+    '-hide_banner', '-nostats',
+    // ⚠️ 2.1.20：**必须 info 级、且 metadata=print 不能带 file=-**。
+    // file=- 走 AVIO 缓冲写：实测连跑 160 秒 stdout 一个字节都不出来，只有 ffmpeg
+    // 退出才 flush —— 于是「事件」全堆到 ffmpeg 退出那一刻才被处理，比动作晚几分钟，
+    // 事件录像里当然拍不到人。不带 file= 时 metadata 滤镜改走 av_log（INFO 级、
+    // 逐行立即 flush），延迟只剩解码那几百毫秒，所以这里 loglevel 得开回 info。
+    '-loglevel', 'info',
     '-rtsp_transport', 'tcp',
     '-timeout', '10000000',            // 微秒：10 秒收不到数据就退出，交给重启逻辑
     '-i', url,
     '-an',
-    // 2.1.18：滤镜不再按阈值过滤（旧的 select=gt(scene,th)），改成每帧都吐分数、
-    // 阈值判定搬到 onLine 里做 —— 那儿才有「连续几帧」的上下文，也顺便攒得到分数分布。
-    '-vf', "fps=3,scale=320:-2,select='gte(scene,0)',metadata=print:file=-",
+    // 2.1.20：指标换成「变化像素占比」——
+    //   tblend=difference  相邻两帧逐像素求绝对差（得到一张差值图）
+    //   lut y=if(gt(val,20),255,0)  差值 >20/255 记 255，其余记 0（二值化）
+    //   signalstats        YAVG = 二值图平均亮度 = 255 × 变化像素占比
+    // 每一帧都吐（不加 select 过滤），判定在 node 侧做 —— 那儿才有帧间上下文。
+    '-vf', "fps=3,scale=320:-2,format=gray,tblend=all_mode=difference," +
+      "lut=y='if(gt(val,20),255,0)',signalstats," +
+      'metadata=print:key=lavfi.signalstats.YAVG',
     '-f', 'null', '-',
   ];
 }
@@ -117,7 +128,9 @@ function startOne(cfg, ch, url) {
   });
 
   let buf = '';
-  proc.stdout.on('data', (d) => {
+  // 2.1.20：分数现在走 av_log（stderr），stdout 只留兜底；两路都喂给同一个解析器，
+  // 行级即时处理（file=- 那套缓冲写已经废掉，见 buildArgs 注释）。
+  const feed = (d) => {
     buf += d.toString('utf8');
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -126,10 +139,9 @@ function startOne(cfg, ch, url) {
       if (line) onLine(st, line);
     }
     if (buf.length > 8192) buf = '';   // 异常输出时防止无限增长
-  });
-  proc.stderr.on('data', (d) => {
-    st.stderr = (st.stderr + d.toString('utf8')).slice(-400);
-  });
+  };
+  proc.stdout.on('data', feed);
+  proc.stderr.on('data', feed);
   proc.on('error', (e) => {
     st.stderr = '进程无法启动：' + e.message;
   });
@@ -156,33 +168,48 @@ function startOne(cfg, ch, url) {
 }
 
 /**
- * 解析 ffmpeg 输出。滤镜用 select=gte(scene,0)，**每一帧**都会打印成：
+ * 解析 ffmpeg 输出。滤镜每帧都会打印成两行：
  *   frame:12   pts:6144   pts_time:2.048
- *   lavfi.scene_score=0.213
+ *   lavfi.signalstats.YAVG=5.10204
  *
- * 【2.1.18】阈值判定从滤镜搬到这边做，原因有两条：
- *  1. **要的是「持续在动」，不是「某一帧冒了个尖」**。电视换画面、灯闪一下只产生
- *     单帧尖峰（客厅实测 p95 0.017、最大 0.0177，而真人走动 0.05~0.14）；按帧触发
- *     要么阈值不敢往下调（客厅一次都不触发），要么天天误报。这里要求最近 3 帧
- *     （1 秒）里至少 2 帧超阈，尖峰过不了，人就过得了。
- *  2. 顺手攒下最近 60 秒的分数分布（status().stats），灵敏度该设多少用数据说话。
- *
- * 旧的 `select=gt(scene,th)` 口径（打印出来即触发）已废弃；为了兼容老自检里只喂
- * 「frame: + score」两行的写法，这里只认 scene_score 行，frame 行只用来断帧计数。
+ * 2.1.20 起分数 = YAVG/255 = 「变化像素占比」（0..1）。判定在这里做，原因三条：
+ *  1. **要的是「持续在动」，不是「某一帧冒了个尖」**。解码错帧、灯闪一下只产生
+ *     孤立尖峰；真人走动是连续多帧（ch03 实测 5~23 帧）。所以要求最近 15 帧
+ *     （5 秒）里至少 4 帧超阈 —— 5 秒窗口比 3 帧窗口更抗偶发尖峰，代价是确认晚
+ *     ~1.3 秒，而本来就录不到触发前的那一两秒（没有 pre-roll），可以接受。
+ *  2. **事件时间要落在「第一次动」上**：确认成立时把这一段里最早那帧超阈的时间
+ *     当作事件时间（info.at），否则事件会比动作晚 1~5 秒，回放定位会差几个身位。
+ *  3. 顺手攒下最近 60 秒的分数分布（status().stats），灵敏度该设多少用数据说话。
  */
 function onLine(st, line) {
-  if (line.startsWith('frame:')) { st.frames++; return; }
-  const m = /lavfi\.scene_score=([0-9.]+)/.exec(line);
-  if (!m) return;
-  const score = Number(m[1]) || 0;
+  // 2.1.20：av_log 前缀形如 `[Parsed_metadata_6 @ 0x7f..] lavfi.signalstats.YAVG=0.03`
+  // 或 `[Parsed_metadata_6 @ 0x7f..] frame:12  pts:6144  pts_time:2.048`，
+  // 所以两个正则都用「包含」匹配，不能再 startsWith('frame:')。
+  if (/pts_time:[0-9.]+/.test(line)) { st.frames++; return; }
+  const m = /YAVG=([0-9.]+)/.exec(line);
+  if (!m) {
+    // 其余是 ffmpeg 自己的日志（解码报错等），带 `@ 0x` 的才留，头部 banner 不要
+    if (line.includes(' @ 0x')) st.stderr = (st.stderr + line + '\n').slice(-400);
+    return;
+  }
+  // 起流头两帧是解码器预热（IDR 之前常是残帧），差值会虚高，不参与判定
+  if (st.frames <= WARMUP_FRAMES) return;
+  const score = Math.min(1, (Number(m[1]) || 0) / 255);
   remember(st, score);
   st.window.push(score > st.th ? 1 : 0);
-  if (st.window.length > CONFIRM_WINDOW) st.window.shift();
+  st.winAt.push(nowFn());
+  while (st.window.length > CONFIRM_WINDOW) { st.window.shift(); st.winAt.shift(); }
   let over = 0;
   for (const v of st.window) over += v;
   // 确认成立：这一帧就回调（刷新录像保持，别等「段」结束）；不成立只记下分数
-  if (over >= CONFIRM_HITS) fire(st, score);
-  else st.pendingScore = score;
+  if (over >= CONFIRM_HITS) {
+    // 回溯到窗口里最早的「超阈帧」，事件时间才不会比实际动作晚一拍
+    let i = 0;
+    while (i < st.window.length && !st.window[i]) i++;
+    fire(st, score, st.winAt[i] || nowFn());
+  } else {
+    st.pendingScore = score;
+  }
 }
 
 /** 记一帧分数，留最近 SAMPLE_KEEP 个（供 status 里看分布 / 调灵敏度） */
@@ -206,7 +233,7 @@ function scoreStats(list) {
   };
 }
 
-function fire(st, score) {
+function fire(st, score, at) {
   const now = nowFn();
   const newEpisode = now - st.lastHit > EPISODE_GAP_MS;
   st.lastHit = now;
@@ -221,7 +248,9 @@ function fire(st, score) {
     st.hits++;
   }
   try {
-    if (handler) handler(st.ch, { score, newEpisode: emit, at: now });
+    if (handler) {
+      handler(st.ch, { score, newEpisode: emit, at: emit ? (at || now) : now });
+    }
   } catch (e) {
     log.warn('移动侦测回调失败：' + e.message);
   }
@@ -332,7 +361,7 @@ function status() {
 
 module.exports = {
   setHandler, setClock, sync, stopAll, status, buildArgs, thresholdOf, urlOf, pathOf,
-  EPISODE_GAP_MS,
+  EPISODE_GAP_MS, CONFIRM_WINDOW, CONFIRM_HITS,
   // 自测用：不必真的拉起 ffmpeg 也能验证解析与事件分段
   __test: { onLine, createState, scoreStats },
 };
@@ -343,7 +372,8 @@ function createState(ch) {
     startedAt: 0, backoff: YIELD_MS, fastTries: 0, hits: 0, lastHit: 0, lastEmit: 0, lastEventAt: 0,
     pendingScore: 0,
     // 2.1.18：阈值判定在 node 侧，状态里必须带上阈值 / 确认窗口 / 分数样本
+    // 2.1.20：winAt 是窗口内每帧对应的时间戳（事件时间回溯用）
     th: thresholdOf(ch && ch.motion_sensitivity),
-    window: [], samples: [], frames: 0,
+    window: [], winAt: [], samples: [], frames: 0,
   };
 }

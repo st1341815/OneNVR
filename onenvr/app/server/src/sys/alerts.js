@@ -25,11 +25,12 @@ function chLabel(ch) {
 /**
  * 写一条事件。返回事件 id；库不可用时返回 0，不抛异常。
  */
-function record(type, channelId, detail) {
+function record(type, channelId, detail, at) {
   try {
+    const ts = Number.isFinite(at) && at > 0 ? at : Date.now();
     const r = db.get().run(
       'INSERT INTO events (ts,channel_id,type,detail) VALUES (?,?,?,?)',
-      Date.now(), channelId == null ? null : Number(channelId), String(type || 'other'),
+      ts, channelId == null ? null : Number(channelId), String(type || 'other'),
       String(detail || '').slice(0, 500)
     );
     return r.lastId;
@@ -41,12 +42,17 @@ function record(type, channelId, detail) {
 
 /* ---------------- 移动侦测 ---------------- */
 
-function motion(cfg, ch, score) {
+/**
+ * @param {number} score 变化像素占比（0..1，2.1.20 起是「变化像素」而不是 scene 分数）
+ * @param {number} [at]  事件时间：确认成立时回溯到「第一次动」的那一帧（见 motion.onLine）
+ */
+function motion(cfg, ch, score, at) {
   const label = chLabel(ch);
-  const detail = '画面变化（灵敏度评分 ' + Math.round((Number(score) || 0) * 100) + '%）';
-  record('motion', ch.id, detail);
+  const detail = '画面变化（变化像素 ' + (Math.round((Number(score) || 0) * 1000) / 10) + '%）';
+  const ts = Number.isFinite(at) && at > 0 ? at : Date.now();
+  record('motion', ch.id, detail, ts);
   log.info('移动侦测：' + label + ' ' + detail);
-  return notify.pushEvent('motion', label, detail, Date.now(), { channel: ch.idx });
+  return notify.pushEvent('motion', label, detail, ts, { channel: ch.idx });
 }
 
 /* ---------------- 通道在线状态 ---------------- */
