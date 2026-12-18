@@ -21,6 +21,7 @@ const disk = require('./util/disk');
 const { startFromName } = require('./util/recname');
 const reclayout = require('./util/reclayout');
 const alerts = require('./sys/alerts');
+const motionSpans = require('./sys/motionSpans');
 
 const fsp = fs.promises;
 
@@ -36,8 +37,9 @@ let timeSyncTimer = null;
 const desired = new Map();   // path -> bool
 const applied = new Map();   // path -> bool
 const manual = new Map();    // path -> {until} 手动录像覆盖（0 = 一直有效直到手动关）
-const motionHold = new Map(); // path -> 到期时间戳：移动侦测触发的临时录像
-const MOTION_HOLD_MS = 60 * 1000;   // 最后一次侦测后再录 60 秒，避免人刚走就断
+const motionHold = new Map(); // path -> 到期时间戳：移动侦测命中（录像状态页看这个）
+const MOTION_HOLD_MS = motionSpans.HOLD_MS;   // 最后一次侦测后再保持 60 秒（span 窗口共用同一常量）
+const SEG_WRITING_MS = 120 * 1000;            // 新分段落盘后 mtime 稳定这么久才算「封口」（与 recordingIndex 一致）
 
 // 路径重建（改通道 / 启停通道 / 引擎重启）时，MediaMTX 的 record 字段由这里回答，
 // 不再由 record_mode 自己拍板 —— 否则 motion 模式一被重建就变成长录，且 applied 缓存
@@ -51,6 +53,7 @@ const health = {
   lastIndexAt: 0,
   junkRemoved: 0,
   indexAdded: 0,
+  idleRemoved: 0,         // 【2.1.23】事件时段「常开预录」里没有事件、被自动删掉的空白段数
 };
 let evaluating = false;   // 防抖：上一轮 evaluate 未结束时不再并发进入
 const dirMtime = new Map(); // 通道目录 -> { mt, since }，用于停滞检测
@@ -63,6 +66,7 @@ function getHealth() {
     lastIndexAt: health.lastIndexAt,
     junkRemoved: health.junkRemoved,
     indexAdded: health.indexAdded,
+    idleRemoved: health.idleRemoved,
   };
 }
 
@@ -316,9 +320,19 @@ function isManualOn(mtxPath) {
   return manual.has(mtxPath);
 }
 
-/** 移动侦测命中：把该路录像保持一段时间（录像计划里标为「事件录像」的时段才生效） */
-function noteMotion(mtxPath) {
+/**
+ * 移动侦测命中。
+ *   - motionHold：录像状态页看「最后一次命中是否在 60 秒内」；
+ *   - motionSpans：记进活动区间（2.1.23 起），回放打标与「空白预录段」判定都靠它。
+ * @param {string} mtxPath 引擎 path 名（chNN）
+ * @param {number} [channelId] 通道 id（缺了只刷新 hold，不记区间 —— 老调用点兼容）
+ * @param {number} [at] 命中时刻：新段首帧是「最早超阈帧」的回溯时间，其余帧是当前时刻
+ */
+function noteMotion(mtxPath, channelId, at) {
   motionHold.set(mtxPath, Date.now() + MOTION_HOLD_MS);
+  if (channelId) {
+    try { motionSpans.hit(channelId, at); } catch (e) { log.warn('移动侦测区间记录失败：' + e.message); }
+  }
 }
 
 function isMotionHold(mtxPath) {
@@ -345,11 +359,47 @@ function getDesired(name) {
   return desired.get(name) === true;
 }
 
+/* ---------------- 【2.1.23】事件时段常开预录（pre-roll） ---------------- */
+
+/** 这条通道会走「事件时段常开预录」（record_mode 认 motion 且开了移动侦测） */
+function isPreRollChannel(ch) {
+  return !!ch && !!ch.motion && (ch.record_mode === 'motion' || ch.record_mode === 'both');
+}
+
+/** [start, end] 整段都落在这条通道的「事件时段」（计划格子 = motion）里吗 */
+function inMotionHours(channelId, start, end) {
+  const cur = new Date(start);
+  cur.setMinutes(0, 0, 0);
+  while (cur.getTime() < end) {
+    if (currentMode(channelId, cur) !== 'motion') return false;
+    cur.setHours(cur.getHours() + 1);
+  }
+  return true;
+}
+
+/**
+ * 事件时段的「空白预录段」：整段都在事件时段里、却没有命中过移动侦测。
+ *
+ * 常开预录是为了保住事件发生前那几十秒（等关键帧丢头）；没事件的段要删掉，
+ * 占盘结果才和旧版「没事件就不录」一样。判定口径与回放打标一致（都走
+ * motionSpans 时间窗），否则会出现「留下的段被标成定时录像」。
+ * 边界保守：段尾多留 60 秒余量（时长估算可能偏短，别把下一小时的段误删了）；
+ * 手动录像期间不删。
+ */
+function isIdlePreRoll(ch, start, end) {
+  if (!isPreRollChannel(ch)) return false;
+  if (isManualOn(mt.pathName(ch, 'main'))) return false;
+  if (!inMotionHours(ch.id, start, end + 60000)) return false;
+  return !motionSpans.hasMotion(ch.id, start, end);
+}
+
 async function evaluateRecord(cfg) {
   if (evaluating) return;      // 上一轮还没结束（引擎 API 慢）时跳过，避免并发重复下发
   evaluating = true;
   try {
     const d = db.get();
+    // 移动侦测区间收口：最后一次命中已过 hold 的 span 封口（end_ts = 最后一次命中）
+    try { motionSpans.settle(Date.now(), MOTION_HOLD_MS); } catch (_) {}
     const chans = d.all('SELECT * FROM channels WHERE enabled=1');
     for (const ch of chans) {
       const name = mt.pathName(ch, 'main');
@@ -358,12 +408,14 @@ async function evaluateRecord(cfg) {
         const mode = currentMode(ch.id);
         // 计划里每小时的三种状态：
         //   timed  → 这一段全部录
-        //   motion → 只在侦测到移动时录（含侦测后 60 秒保持）
+        //   motion → 事件时段。**2.1.23 起常开预录**（不再等命中才开录）：命中之前那段
+        //            画面已经在录，事件录像不再丢「等下一个关键帧」那 0~GOP 秒；没有命中
+        //            的空白段由 indexRecordings 按 motion_spans 判掉删除（见 isIdlePreRoll）。
         //   off    → 不录
         // 通道录像模式再压一道：timed 只认 timed，motion/both 才认 motion 时段。
-        const hold = isMotionHold(name);
+        // motion 时段要求通道开了移动侦测（没开 = 永远不会有事件，常开只会白写盘）。
         if (mode === 'timed') want = (ch.record_mode === 'timed' || ch.record_mode === 'motion' || ch.record_mode === 'both');
-        else if (mode === 'motion') want = hold && (ch.record_mode === 'motion' || ch.record_mode === 'both');
+        else if (mode === 'motion') want = !!ch.motion && (ch.record_mode === 'motion' || ch.record_mode === 'both');
       }
       // 手动录像优先，但空间不足且策略为「停止录像」时一律停
       if (isManualOn(name)) want = true;
@@ -474,8 +526,8 @@ async function migrateFlatRecordings(cfg) {
  */
 async function indexRecordings(cfg) {
   const d = db.get();
-  const chans = d.all('SELECT id,idx FROM channels');
-  let added = 0, fixed = 0, done = 0;
+  const chans = d.all('SELECT id,idx,name,enabled,record_mode,motion FROM channels');
+  let added = 0, fixed = 0, done = 0, idleRemoved = 0, idleBytes = 0;
 
   const seenDirs = new Set();    // 本轮成功读到的通道目录
   const seenFiles = new Set();   // 本轮实际存在的文件（相对的 chXX/xxx.mp4）
@@ -519,10 +571,35 @@ async function indexRecordings(cfg) {
         continue;
       }
 
+      // 【2.1.23】事件时段「常开预录」写出来的段，刚落盘先别判去留：
+      //   - 正在写的段 moov 在文件尾，读不出真时长（moov 没写完前 realDur 只能估 10 秒），
+      //     也判断不了归不归事件时段，删了就丢录像；
+      //   - 等 mtime 稳定 SEG_WRITING_MS（封口）后再判断：整段落在事件时段里、又没有任何
+      //     移动侦测时间窗与它相交 → 直接删文件，不写索引、不入归档队列
+      //     （占盘结果等价于旧版「没事件就不录」）。
+      // 定时录像的段不设等待，保持原样（刚录完的段马上能回放）。
+      if (isPreRollChannel(ch) && inMotionHours(ch.id, start, start + 1) &&
+          Date.now() - st.mtimeMs <= SEG_WRITING_MS) continue;
+
       const dur = await realDur(full, st.size);
+      const end = start + Math.round(dur * 1000);
+      if (isIdlePreRoll(ch, start, end)) {
+        try {
+          await fsp.unlink(full);
+          reclayout.pruneEmptyDateDirs(full);
+          idleRemoved++;
+          idleBytes += st.size;
+        } catch (err) {
+          log.warn('空白预录段清理失败：' + rel + ' — ' + err.message);
+        }
+        done++;
+        if (done % YIELD_EVERY === 0) await new Promise((r) => setImmediate(r));
+        continue;
+      }
+
       try {
         const r = d.run('INSERT OR IGNORE INTO recordings (channel_id,file,start_ts,end_ts,size,kind) VALUES (?,?,?,?,?,?)',
-          ch.id, rel, start, start + Math.round(dur * 1000), st.size, 'timed');
+          ch.id, rel, start, end, st.size, 'timed');
         if (r.changes && r.lastId) require('./sys/offload').enqueueRow(r.lastId);
         added++;
       } catch (_) {}
@@ -553,12 +630,14 @@ async function indexRecordings(cfg) {
     gone++;
   }
 
-  if (added || gone || fixed) {
-    log.info('录像索引更新：新增 ' + added + '，校正 ' + fixed + '，失效 ' + gone);
+  if (added || gone || fixed || idleRemoved) {
+    log.info('录像索引更新：新增 ' + added + '，校正 ' + fixed + '，失效 ' + gone +
+      (idleRemoved ? ('，清空白预录段 ' + idleRemoved + '（' + Math.round(idleBytes / 1048576) + ' MB）') : ''));
   }
   health.lastIndexAt = Date.now();
   health.indexAdded = added;
-  return { added, gone, fixed };
+  health.idleRemoved += idleRemoved;
+  return { added, gone, fixed, idleRemoved };
 }
 
 /* ---------------- 数据维护：审计清理 / 索引回收 / 按需 VACUUM ---------------- */
@@ -634,6 +713,17 @@ function maintain(cfg) {
     log.warn('事件清理失败：' + e.message);
   }
 
+  // 3.5) 移动侦测区间（2.1.23）：跟着录像保留期一起清，别让「时间窗」比录像活得久
+  let spanDel = 0;
+  try {
+    const mx = d.get('SELECT MAX(retention_days) AS m FROM channels');
+    const keepDays = Number(mx && mx.m) ||
+      Number(cfg.record && cfg.record.defaultRetentionDays) || 30;
+    spanDel = motionSpans.prune(Date.now() - (keepDays + 7) * 86400000);
+  } catch (e) {
+    log.warn('移动侦测区间清理失败：' + e.message);
+  }
+
   // 4. 碎片回收：空闲页占比够高才 VACUUM，避免每次白扫一遍全库
   if (auditDel + recDel + evDel > 200) {
     try {
@@ -648,8 +738,9 @@ function maintain(cfg) {
     }
   }
 
-  if (auditDel || recDel || evDel || vacuumed) {
+  if (auditDel || recDel || evDel || spanDel || vacuumed) {
     log.info('数据维护：清审计 ' + auditDel + ' 条，回收索引 ' + recDel + ' 条，清事件 ' + evDel + ' 条' +
+      (spanDel ? ('，清侦测区间 ' + spanDel + ' 条') : '') +
       (vacuumed ? '，已整理数据库' : ''));
   }
 
@@ -872,6 +963,7 @@ module.exports = {
   setManual, isManualOn, getDiskState, enforceDiskPolicy,
   getHealth, cleanupJunk, maintain,
   noteMotion, isMotionHold, MOTION_HOLD_MS,
+  isIdlePreRoll, inMotionHours, isPreRollChannel,
   // 自动校时（导出纯函数与巡检，便于单测/手动触发）
   autoSyncDeviceTime, timeSyncNeeded, timeSyncCooling, timeSyncCreds, resetTimeSyncState,
 };

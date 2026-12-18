@@ -146,6 +146,24 @@ const MIGRATIONS = [
   ALTER TABLE recordings ADD COLUMN archive_next_try INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_rec_archive ON recordings (archive_state, local_deleted);
   `,
+
+  // v6：【2.1.23】移动侦测「活动区间」。events 只在「新事件」时记一条（静默 12 秒才算新段），
+  // 人一直在画面里走动几分钟时只有开头一条 —— 拿它当事件时间窗会把长活动的后半截漏掉。
+  // motion_spans 每段活动一行：首次命中 start_ts，每次命中把 end_ts 往后推（10 秒节流），
+  // 最后一次命中过 hold（60 秒）后封口。回放打标「仅事件录像」与「空白预录段自动删」共用它。
+  // 升级时把每条旧 motion 事件补成 [ts, ts] 的 span，与旧版 events.ts + hold 窗口等价。
+  `
+  CREATE TABLE motion_spans (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL,
+    start_ts   INTEGER NOT NULL,
+    end_ts     INTEGER NOT NULL
+  );
+  CREATE INDEX idx_msp_ch_start ON motion_spans (channel_id, start_ts);
+  CREATE INDEX idx_msp_end ON motion_spans (end_ts);
+  INSERT INTO motion_spans (channel_id, start_ts, end_ts)
+    SELECT channel_id, ts, ts FROM events WHERE type='motion' AND channel_id IS NOT NULL;
+  `,
 ];
 
 class Db {

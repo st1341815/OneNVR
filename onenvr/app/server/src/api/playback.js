@@ -17,6 +17,7 @@ const recIndex = require('../media/recordingIndex');
 const mp4 = require('../util/mp4');
 const { startFromName } = require('../util/recname');
 const reclayout = require('../util/reclayout');
+const motionSpans = require('../sys/motionSpans');
 const { HttpError } = require('../util/http');
 const { requireAuth } = require('./auth');
 const access = require('../util/access');
@@ -80,12 +81,15 @@ function parseTs(v) {
 }
 
 /**
- * 【2.1.20】事件录像的时间窗。
+ * 【2.1.20】事件录像的时间窗；【2.1.23】改由 motion_spans 出（每段连续活动一行）。
  *
  * 以前 segments 接口压根不返回 `type`，前端 `s.type === 'motion' ? ... : 'timed'`
  * 恒为假 —— 回放页选「仅事件录像」永远是空列表，看起来像「侦测啥也没干」。
- * 现在按 events 表（type=motion）标：一次移动侦测触发后录像会保持到 scheduler
- * 的 hold 到期（MOTION_HOLD_MS=60s），再留 5 秒余量吸收段边界。
+ * 2.1.20 按 events 表（type=motion）标；但 events 只在「新事件」时记一条（静默 12 秒
+ * 才算新段），人一直在画面里走动几分钟时只有开头一条 —— 后半截会被标成定时录像。
+ * 2.1.23 起按 motion_spans（连续活动的完整区间）标：窗口 = [首次命中, 最后命中 + hold
+ * (MOTION_HOLD_MS=60s) + 5 秒余量]。与 scheduler.isIdlePreRoll 用同一套窗口 ——
+ * 事件时段常开预录「留下的段」 == 这里标成事件录像的段。
  */
 function motionHoldMs() {
   try {
@@ -94,15 +98,9 @@ function motionHoldMs() {
   } catch (_) { return 60000; }
 }
 
-/** 当天（含跨午夜余量）的移动侦测时间窗：[事件时刻, 事件时刻 + hold + 余量] */
+/** 当天（含跨午夜余量）的移动侦测时间窗：[[起始, 末次命中 + hold + 余量], ...] */
 function motionWindows(channelId, fromTs, toTs) {
-  const span = motionHoldMs() + 5000;
-  try {
-    const rows = db.get().all(
-      "SELECT ts FROM events WHERE channel_id=? AND type='motion' AND ts>=? AND ts<=?",
-      Number(channelId), fromTs - span, toTs);
-    return rows.map((r) => [Number(r.ts), Number(r.ts) + span]);
-  } catch (_) { return []; }
+  return motionSpans.windows(channelId, fromTs, toTs, motionHoldMs() + motionSpans.TAIL_MARGIN_MS);
 }
 
 /** 段与任一事件窗有交集 → 这一段是事件录像 */

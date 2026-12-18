@@ -49,10 +49,6 @@ function diagnose(v) {
     return level('idle', 'plan-off', '当前时段计划为「不录像」',
       '到「录像计划」把这一格刷成定时录像');
   }
-  if (v.mode === 'motion' && !v.motionHold) {
-    return level('idle', 'motion-wait', '等待画面变化才录',
-      '当前时段是事件录像；没人经过时不写文件是正常的');
-  }
   if (!st.ready && !st.standby) {
     return level('error', 'offline', '摄像机不在线，无法录像',
       err ? ('引擎报：' + err) : '检查网线、电源、IP 与摄像机账号密码，可用「离线诊断」排查');
@@ -60,6 +56,13 @@ function diagnose(v) {
   if (v.stalled) {
     return level('error', 'stalled', '应录但长时间没有新录像文件',
       '检查录像目录写入权限、磁盘剩余空间，必要时重启应用');
+  }
+  // 【2.1.23】事件时段改为「常开预录」：命中之前那一段也在录（不再丢等关键帧的头），
+  // 没命中的空白段由索引扫描判掉；这里只提示「没开移动侦测 = 事件时段什么都不会录」。
+  if (v.mode === 'motion' && !ch.motion &&
+      (ch.record_mode === 'motion' || ch.record_mode === 'both')) {
+    return level('warn', 'motion-off', '事件时段要靠移动侦测，但这一路没开移动侦测',
+      '到「配置 → 通道管理」给这一路打开移动侦测，事件时段才会录');
   }
   if (v.desired && !st.recording) {
     return level('error', 'not-recording', '已下发开录，引擎还没确认',

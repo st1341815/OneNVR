@@ -1001,24 +1001,107 @@ test('motion: 实测噪声不触发、真活动触发，事件时间回溯到第
   motion.setClock(null);
 });
 
-test('playback: 段按 events 打 type（回放页「仅事件录像」以前恒为空的死代码）', () => {
+test('playback: 段按移动侦测区间打 type（2.1.23：按 motion_spans 出时间窗，不是每条命中一个窗）', () => {
   const pb = require('../onenvr/app/server/src/api/playback');
+  const ms = require('../onenvr/app/server/src/sys/motionSpans');
   const t0 = D0 + 12 * H;   // 2026-03-10 12:00
-  db.get().run('INSERT INTO events (ts,channel_id,type,detail) VALUES (?,?,?,?)',
-    t0, ch1, 'motion', '画面变化（变化像素 1.2%）');
+  ms.reset();
+  db.get().run('DELETE FROM motion_spans WHERE channel_id=?', ch1);
+  ms.hit(ch1, t0);
+  ms.hit(ch1, t0 + 25000);      // 同一段活动持续命中 → 末次命中往后推（人一直在画面里走动）
   try {
     assert.strictEqual(pb.motionHoldMs(), 60000, '保持时长跟 scheduler.MOTION_HOLD_MS 对齐');
     const wins = pb.motionWindows(ch1, D0, D0 + 86400000);
-    assert.ok(wins.length >= 1, '当天的事件要能查到');
-    // 触发时刻起录的那一段（可能早 1 秒、跨 2 个段）→ 事件录像
+    assert.strictEqual(wins.length, 1, '一段连续活动只出一个时间窗（不能只有开头那条事件）');
+    assert.strictEqual(wins[0][0], t0, '窗口起点 = 首次命中');
+    assert.strictEqual(wins[0][1], t0 + 25000 + 60000 + 5000, '窗口终点 = 末次命中 + hold + 5s 余量');
+    // 触发时刻起录的那一段 → 事件录像
     assert.strictEqual(pb.overlapsAny(wins, t0 - 500, t0 + 60000), true);
-    assert.strictEqual(pb.overlapsAny(wins, t0 + 60000, t0 + 120000), true, 'hold 尾巴那段也算');
+    assert.strictEqual(pb.overlapsAny(wins, t0 + 60000, t0 + 90000), true, 'hold 尾巴那段也算');
     // 事件 5 分钟前的普通定时段 → 还是 timed
     assert.strictEqual(pb.overlapsAny(wins, t0 - 300000, t0 - 240000), false);
-    // 换个通道查不到（不能把 1 路的事件标到 2 路上）
+    assert.strictEqual(pb.overlapsAny(wins, t0 + 200000, t0 + 260000), false, '窗口之后的段不算');
+    // 换个通道查不到（不能把 1 路的时间窗标到 2 路上）
     assert.strictEqual(pb.overlapsAny(pb.motionWindows(ch2, D0, D0 + 86400000), t0, t0 + 1000), false);
   } finally {
-    db.get().run('DELETE FROM events WHERE ts=? AND channel_id=?', t0, ch1);
+    db.get().run('DELETE FROM motion_spans WHERE channel_id=?', ch1);
+    ms.reset();
+  }
+});
+
+test('scheduler: 事件时段常开预录（不再等命中才开录，2.1.23）', async () => {
+  const scheduler = require('../onenvr/app/server/src/scheduler');
+  const cfg = { videoDir: path.join(tmp, 'video'), record: { segmentMinutes: 1, defaultRetentionDays: 30 } };
+  const now = new Date();
+  const dow = (now.getDay() + 6) % 7;   // 计划表 dow=0 是周一
+  const hour = now.getHours();
+  const on = addChannel(31, '预录-开侦测', { mode: 'motion' });
+  const off = addChannel(32, '预录-没开侦测', { mode: 'motion' });
+  db.get().run('UPDATE channels SET motion=1 WHERE id=?', on);
+  db.get().run('UPDATE channels SET motion=0 WHERE id=?', off);
+  for (const id of [on, off]) {
+    db.get().run('INSERT OR REPLACE INTO schedules (channel_id,dow,hour,mode) VALUES (?,?,?,?)', id, dow, hour, 'motion');
+  }
+  try {
+    await scheduler.evaluateRecord(cfg);
+    assert.strictEqual(scheduler.getDesired('ch31'), true,
+      '事件时段：开了移动侦测的通道没命中也在录（事件前那一段不再丢）');
+    assert.strictEqual(scheduler.getDesired('ch32'), false,
+      '没开移动侦测 = 永远不会有事件，事件时段不录（否则白写盘）');
+    // 命中过也一样：常开，不因 hold 到期就停（否则又是一次「等下一个关键帧」丢头）
+    scheduler.noteMotion('ch31', on, Date.now());
+    await scheduler.evaluateRecord(cfg);
+    assert.strictEqual(scheduler.getDesired('ch31'), true, '命中过也是开着的');
+  } finally {
+    db.get().run('DELETE FROM schedules WHERE channel_id IN (?,?)', on, off);
+    db.get().run('DELETE FROM motion_spans WHERE channel_id=?', on);
+    db.get().run('DELETE FROM channels WHERE id IN (?,?)', on, off);
+  }
+});
+
+test('scheduler: 事件时段的空白预录段自动删，事件段（含触发前那段）保留（2.1.23）', async () => {
+  const scheduler = require('../onenvr/app/server/src/scheduler');
+  const ms = require('../onenvr/app/server/src/sys/motionSpans');
+  const videoDir = path.join(tmp, 'video-preroll');
+  const chId = addChannel(33, '预录清理', { mode: 'motion' });
+  db.get().run('UPDATE channels SET motion=1 WHERE id=?', chId);
+  // 2026-03-10 14 点（本地时间）刷成事件时段；15 点不配 → currentMode = off
+  const h14 = new Date(2026, 2, 10, 14, 0, 0).getTime();
+  const dow = (new Date(h14).getDay() + 6) % 7;
+  db.get().run('INSERT OR REPLACE INTO schedules (channel_id,dow,hour,mode) VALUES (?,?,?,?)', chId, dow, 14, 'motion');
+  const chDir = path.join(videoDir, 'ch33');
+  fs.mkdirSync(chDir, { recursive: true });
+  const mk = (name, ageMs) => {
+    const f = path.join(chDir, name);
+    fs.writeFileSync(f, Buffer.alloc(8192));
+    const t = (Date.now() - ageMs) / 1000;
+    fs.utimesSync(f, t, t);
+    return f;
+  };
+  const old = 30 * MIN;
+  const hit = mk('2026-03-10_14-00-05-000000.mp4', old);    // 事件前 5 秒就起录的预录段 → 留
+  const idle = mk('2026-03-10_14-05-00-000000.mp4', old);   // 事件时段的空白段 → 删
+  const fresh = mk('2026-03-10_14-06-00-000000.mp4', 0);    // 刚落盘还在写（mtime=现在）→ 这轮不判
+  const other = mk('2026-03-10_15-00-00-000000.mp4', old);  // 15 点不在事件时段 → 不归它管
+  ms.reset();
+  db.get().run('DELETE FROM motion_spans WHERE channel_id=?', chId);
+  ms.hit(chId, h14 + 5000);
+  try {
+    const r = await scheduler.indexRecordings({ videoDir, record: { segmentMinutes: 1, defaultRetentionDays: 30 } });
+    assert.strictEqual(r.idleRemoved, 1, '只删那一段空白预录');
+    assert.strictEqual(fs.existsSync(idle), false, '没有事件相交的空白段要删文件');
+    assert.strictEqual(fs.existsSync(hit), true, '与事件窗相交的段要留（这就是不丢头的 pre-roll）');
+    assert.strictEqual(fs.existsSync(fresh), true, '刚落盘的段（mtime 还在变）不能删');
+    assert.strictEqual(fs.existsSync(other), true, '不在事件时段的段不删');
+    const rows = db.get().all('SELECT file FROM recordings WHERE channel_id=?', chId).map((x) => x.file);
+    assert.strictEqual(rows.length, 2, '留下的两段落进索引，删掉的不写索引');
+    assert.ok(!rows.some((f) => f.includes('14-05-00')), '被删的空白段不能留索引');
+  } finally {
+    db.get().run('DELETE FROM schedules WHERE channel_id=?', chId);
+    db.get().run('DELETE FROM motion_spans WHERE channel_id=?', chId);
+    db.get().run('DELETE FROM recordings WHERE channel_id=?', chId);
+    db.get().run('DELETE FROM channels WHERE id=?', chId);
+    ms.reset();
   }
 });
 
