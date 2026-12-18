@@ -108,7 +108,7 @@ onenvr/                  ← fnpack 打包源目录
     util/                http、log、smtp、s3（SigV4）、tar、secret、recovery、tls、jwt …
   app/server/public/     前端（index.html + app.js + monitor.js + CSS，无构建）
   app/server/tools/      init-admin.js、migrate-easynvr.js
-test/selftest.js         node --test 自检（29 项）
+test/selftest.js         node --test 自检（37 项）
 tools/                   旧 EasyNVR 录像迁移脚本（python3）
 build.sh                 一键构建 .fpk
 ```
@@ -119,7 +119,7 @@ build.sh                 一键构建 .fpk
 node --test test/selftest.js
 ```
 
-29 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
+37 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
 notify（平台识别与请求体、旧单 Webhook 迁移、多通道推送、留空密钥保持）、
 smtp（RFC 2047 主题 + base64 正文、与假服务器完整对话）、
 upstream（deadline 单独判、地址规整、状态机）、

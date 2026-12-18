@@ -185,10 +185,17 @@ async function getRange(fsDir, key, start, end) {
   const s = Math.max(0, Number(start) || 0);
   const e = (end === undefined || end === null) ? undefined : Math.max(0, Number(end) - 1);
   const fh = await withTimeout(fsp.open(abs, 'r'), OP_TIMEOUT_MS, 'open stream');
-  const opt = { fd: fh.fd, start: s, autoClose: true, highWaterMark: CHUNK };
+  const opt = { autoClose: true, highWaterMark: CHUNK, start: s };
   if (e !== undefined) opt.end = e;
-  const rs = fs.createReadStream(abs, opt);
-  return rs;
+  try {
+    // 【2.1.18】用 FileHandle 自己建流。旧写法 `fs.createReadStream(abs, { fd: fh.fd, autoClose:true })`
+    // 会让 fd 被关两次：流结束关一次，FileHandle 对象被 GC 时又 try close 一次 →
+    // 「EBADF: Closing file descriptor N on garbage collection failed」（自检里 1/4 概率炸）。
+    return fh.createReadStream(opt);
+  } catch (err) {
+    try { await fh.close(); } catch (_) {}
+    throw err;
+  }
 }
 
 async function del(fsDir, key) {

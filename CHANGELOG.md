@@ -42,8 +42,12 @@
 **自检** 36 → **37 项**：改写「阈值标定」与「持续走动分段」两个用例
 （单帧尖峰不触发 / 3 帧里 2 帧超阈才记事件 / 分数分布统计），新增 `mediamtx` 的
 「路径重建时 record 听调度器的」回归用例（desired 无人回答时一律 `record: no`）。
-（注：`node --test test/selftest.js` 偶发 `EBADF on closing file descriptor` 脱手报错，
-是 GC 阶段的老问题，与本次改动无关，原版代码同样 1/4 概率复现，不影响通过数。）
+**顺手修掉自检的老 flake**（与上面两条无关，但一直让 `node --test` 1/4 概率炸）：
+`util/archiveFs.js` `getRange()` 旧写法是 `fs.createReadStream(abs, { fd: fh.fd, autoClose:true })`，
+fd 被关两次（流结束关一次，`FileHandle` 被 GC 时又 close 一次）→
+`EBADF: Closing file descriptor N on garbage collection failed`。
+改成 `fh.createReadStream({ start, end, autoClose:true })`（Node ≥ 16.11，本应用要求 ≥ 22.5），
+fd 只归 FileHandle 管一次。连跑 6 次自检 37/37 全绿。
 
 ## 2.1.17 — 修「开了移动侦测、画面也在动，但一次都不触发」：scene 阈值高了一两个数量级
 
