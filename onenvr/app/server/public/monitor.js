@@ -208,7 +208,7 @@
       '    <div id="monHeat"><div class="mon-empty">读取中…</div></div>' +
       '  </div>' +
       '  <div class="mon-card">' +
-      '    <h3>断流清单 <span class="mon-sub">最近 48 小时 · 点档位筛选</span></h3>' +
+      '    <h3>断流清单 <span class="mon-sub">最近 48 小时 · 所有录像模式都计入（含事件录像的空档）· 点档位筛选</span></h3>' +
       '    <div class="mon-seg" id="monOutFilter" style="margin-bottom:8px">' +
       ['all', 'le10', 'b10_30', 'b30_60', 'gt60'].map(function (b) {
         return '<button type="button" class="' + (S.outFilter === b ? 'active' : '') + '" data-bucket="' + b + '">' + BUCKET_LABEL[b] + '</button>';
@@ -656,7 +656,7 @@
         fieldNum('monScanSec', '巡检间隔（秒）', d.scanIntervalSec, '最小 15 秒', 15, 3600) +
         fieldNum('monRepeat', '同通道重推间隔（分钟）', d.alertRepeatMin, '0 = 只提醒一次', 0, 1440) +
         fieldNum('monFloor', '断流清单最小间隔（分钟）', d.outageFloorMin, '档案统计里低于此值的缝隙不算', 1, 60) +
-        fieldToggle('monMotionSkip', '事件录像（motion）模式不判断流', d.motionSkip) +
+        fieldToggle('monMotionSkip', '事件录像（motion）模式不发断流告警（断流清单照常记录）', d.motionSkip) +
         '</div>') +
       dailyCardHtml() +
       '<div class="cfg-foot"><span class="hint" id="monCfgOut"></span></div>';

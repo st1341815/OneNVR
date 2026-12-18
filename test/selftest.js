@@ -125,6 +125,31 @@ test('stats: 断流清单（48h 滚动窗，分档 + 整窗无录像）', () => 
   assert.strictEqual(r.missing[0].idx, 3);
 });
 
+test('stats: 断流清单不看录像模式（事件录像通道也要记账，2.1.22）', () => {
+  // 同一份录像，只有 record_mode 不同：motion 与 timed 必须给出完全一样的断流清单
+  const mk = (mode) => [{ id: 1, idx: 1, name: '大门', enabled: 1, record_mode: mode }];
+  const recs = [
+    { channel_id: 1, start_ts: NOW - 40 * MIN, end_ts: NOW - 30 * MIN },
+    { channel_id: 1, start_ts: NOW - 10 * MIN, end_ts: NOW },
+  ];
+  const out = (mode) => stats.computeOutages({
+    channels: mk(mode), recordings: recs, historyChannelIds: [1], now: NOW, winMs: 48 * H, floorMs: 2 * MIN,
+  });
+  const mo = out('motion');
+  // 窗口头 → 第一段一条 47h20m（gt60）；两段之间 20 分钟一条（b10_30）
+  assert.strictEqual(mo.items.length, 2, 'motion 通道的缝必须照常进清单');
+  assert.ok(mo.items.some((x) => x.bucket === 'gt60' && x.durationMs === 48 * H - 40 * MIN));
+  assert.ok(mo.items.some((x) => x.bucket === 'b10_30' && x.durationMs === 20 * MIN));
+  assert.strictEqual(mo.counts.all, 2);
+  assert.deepStrictEqual(mo.items, out('timed').items, '清单口径与录像模式无关');
+  assert.deepStrictEqual(mo.counts, out('timed').counts);
+  // motionSkip 这个选项已不参与清单（传了也不该改结果，老调用点不会因此错算）
+  const withSkip = stats.computeOutages({
+    channels: mk('motion'), recordings: recs, historyChannelIds: [1], now: NOW, winMs: 48 * H, floorMs: 2 * MIN, motionSkip: true,
+  });
+  assert.strictEqual(withSkip.items.length, 2);
+});
+
 test('stats: 录像覆盖热力图（多日 = 天×24 时，旧→新，未到时段 null，7d/30d 对齐）', () => {
   // 历史录像（都早于昨天，不影响后面的日报用例）：
   // ch1: 6 天前 05:00–06:00（1h）、3 天前 01:00–03:00（2h）

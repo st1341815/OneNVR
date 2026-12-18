@@ -396,18 +396,21 @@ function bucketOf(durMs) {
 /**
  * 断流清单：固定盯最近 winMs（默认 48 小时，滚动窗口，不从整点起算）。
  *
- * 规则（与 erm v1.2.1 一致）：
+ * 规则：
  *   - 整窗都没录像、但历史上录过的通道 → 也算一条断流（从窗口起点至今）；
  *   - 从来没录过的通道不算（那是「没装 / 没开录像」，归「从未录像」列表）；
- *   - 停用通道、录像模式 off 的通道不参与；事件（motion）模式默认也不参与，
- *     因为「画面静止不触发」时本来就不写文件。
+ *   - 停用通道、录像模式 off 的通道不参与；
+ *   - **事件（motion）模式同样参与**（2.1.22 起）：断流的定义就是「这段时间没有录像文件」，
+ *     与录像模式无关 —— 定时存档有缝就是断流，事件录像没触发也是这段时间没录像，一样记账。
+ *     代价是 motion 通道天然有很多空档（没有画面变化就不写文件），清单里会看到这些缝，
+ *     这正是「该通道这段时间没有可回看的录像」的真实反映；要少看噪声就把 floorMs（断流清单
+ *     最小间隔）调大。**断流告警**另有开关（monitor.cfg.motionSkip），默认不给 motion 通道推。
  *   - 短于 floorMs（默认 2 分钟）的缝是分段切换的正常间隙，不算断流。
  */
 function computeOutages(opts) {
   const now = opts.now == null ? Date.now() : opts.now;
   const winMs = opts.winMs || 48 * HOUR;
   const floorMs = opts.floorMs == null ? 2 * MIN : opts.floorMs;
-  const motionSkip = opts.motionSkip !== false;
   const from = opts.from != null ? opts.from : now - winMs;
   const to = now;
 
@@ -428,7 +431,6 @@ function computeOutages(opts) {
     if (!ch.enabled) continue;
     const mode = ch.record_mode || ch.recordMode || 'timed';
     if (mode === 'off') continue;
-    if (motionSkip && mode === 'motion') continue;
 
     const all = byCh.get(Number(ch.id)) || [];
     const inWin = all.filter((r) => r.end_ts > from && r.start_ts < to);

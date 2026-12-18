@@ -32,7 +32,7 @@ const DEFAULTS = {
   thresholdMin: 30,       // 断流告警阈值（分钟）
   scanIntervalSec: 60,    // 巡检间隔（秒）
   alertRepeatMin: 240,    // 同一条断流重复提醒间隔（分钟）；0 = 只推一次
-  motionSkip: true,       // 事件录像模式不判断流
+  motionSkip: true,       // 事件录像模式不发断流告警（2.1.22 起只影响告警，断流清单照常记录）
   outageFloorMin: 2,      // 断流清单最小间隔（分钟）
   // 【2.1.14】daily.items = 日报推送哪些内容（配置 → 告警通知 → 录像日报 可勾选）
   daily: { enabled: true, time: '08:00', items: ['summary', 'channels', 'abnormal', 'missing', 'storage'] },
@@ -232,7 +232,7 @@ function outages(opts) {
   } catch (_) {}
   return stats.computeOutages({
     channels: dbChannels(), recordings, historyChannelIds,
-    now, winMs, floorMs: cfg.outageFloorMin * 60000, motionSkip: cfg.motionSkip,
+    now, winMs, floorMs: cfg.outageFloorMin * 60000,
   });
 }
 
@@ -251,6 +251,7 @@ function findOutages(cfg, now) {
     if (!ch.enabled) continue;
     const mode = ch.record_mode || 'timed';
     if (mode === 'off') continue;
+    // 2.1.22：只跳过告警，不跳过断流清单（清单里 motion 通道的缝由 stats.computeOutages 照常记账）
     if (cfg.motionSkip && mode === 'motion') continue;
     // 从未录过像的通道不算断流（那是「没装/没开录像」，归断流清单的「从未录像」）
     const info = lastEnd.get(Number(ch.id));

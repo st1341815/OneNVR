@@ -30,7 +30,7 @@
 **监控与运维**
 
 - **断流巡检**：按「最后一段录像结束到现在的空洞」判断（不扫盘、不被目录结构绑死）；
-  进入断流推一条、同一条按间隔重推、恢复补一条。事件录像（motion）默认不判。
+  进入断流推一条、同一条按间隔重推、恢复补一条。事件录像（motion）默认只记账不推送。
 - **录像日报**：每天按设定时间把昨天的录像统计推到指定通道；**推送内容可勾选**
   （总体概览 / 各通道明细 / 异常通道 / 无录像通道 / 存储余量），支持预览。
 - **源端巡检**：探测自身或外部 `/health`，授权到期单独判、按等级重推。
@@ -108,7 +108,7 @@ onenvr/                  ← fnpack 打包源目录
     util/                http、log、smtp、s3（SigV4）、tar、secret、recovery、tls、jwt …
   app/server/public/     前端（index.html + app.js + monitor.js + CSS，无构建）
   app/server/tools/      init-admin.js、migrate-easynvr.js
-test/selftest.js         node --test 自检（40 项）
+test/selftest.js         node --test 自检（41 项）
 tools/                   旧 EasyNVR 录像迁移脚本（python3）
 build.sh                 一键构建 .fpk
 ```
@@ -119,7 +119,7 @@ build.sh                 一键构建 .fpk
 node --test test/selftest.js
 ```
 
-40 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / 热力图）、
+41 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / **断流清单不看录像模式** / 热力图）、
 notify（平台识别与请求体、旧单 Webhook 迁移、多通道推送、留空密钥保持）、
 smtp（RFC 2047 主题 + base64 正文、与假服务器完整对话）、
 upstream（deadline 单独判、地址规整、状态机）、
@@ -134,7 +134,11 @@ ui（录像日报只在「配置 · 录像巡检」一处配置的静态检查�
 ## 监控口径
 
 - 数据来源是**自己的 `recordings` 索引表**（`scheduler.indexRecordings` 写入），不扫外部目录。
-- 不判的通道：未启用 / `record_mode = off`；事件录像（`motion`）默认也不判。
+- 断流清单口径：**所有录像模式都记账**（含 `motion`）——断流就是「这段时间没有录像文件」；
+  只有未启用 / `record_mode = off` 的通道不参与。`motion` 通道天然有很多空档，嫌噪声就把
+  「断流清单最小间隔」（`outageFloorMin`）调大。
+- 断流**告警**（推送）口径：`monitor.cfg.motionSkip` 默认 true，即 `motion` 通道只进清单、
+  不推断流告警（阈值 30 分钟对事件录像必然误报）；需要也告警就把它关掉。
 - 断流告警进入推一条、同一条按 `alertRepeatMin` 重推、恢复补一条；
   「立即巡检」只出结果，**不动状态机也不推送**。
 - 推送走 `notify.push(event, ...)`，受免打扰时段与事件开关约束；被跳过时不推进 `lastPushAt`。
