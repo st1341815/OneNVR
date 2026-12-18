@@ -798,6 +798,8 @@ function start(cfg) {
   cleanupJunk(cfg).catch((e) => log.warn('录像残片清理失败：' + e.message));
   // 回放位置索引：把已回收录像留下的侧车清掉（异步、不阻塞启动）
   recIndex.prune(cfg, true).catch(() => {});
+  // 回放对齐副本（rec-align/）：原录像被回收后副本不能越攒越多
+  recIndex.pruneAligned(cfg).catch(() => {});
   // 旧版扁平录像迁入日期子目录（幂等）；索引扫描在 15 秒后，先迁完避免旧行被判失效
   migrateFlatRecordings(cfg).catch((e) => log.warn('旧录像迁移失败：' + e.message));
   enforceDiskPolicy(cfg).catch(() => {});
@@ -805,6 +807,7 @@ function start(cfg) {
   tickTimer = setInterval(() => {
     enforceDiskPolicy(cfg).catch((e) => log.warn('磁盘策略检查失败：' + e.message));
     recIndex.prune(cfg).catch(() => {});   // 内部 6 小时节流，正常 tick 几乎零成本
+    recIndex.pruneAligned(cfg).catch(() => {});
     evaluateRecord(cfg).catch((e) => log.warn('录像计划执行失败：' + e.message));
   }, TICK_MS);
   tickTimer.unref && tickTimer.unref();

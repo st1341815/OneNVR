@@ -649,7 +649,21 @@ function routes(app, deps) {
         if (idx) {
           let dur = Number(ctx.query.duration);
           if (!Number.isFinite(dur) || dur <= 0) dur = 0;   // 0 = 推到文件尾
-          const ok = await recIndex.streamIndexed(ctx.res, abs, idx, relMs, dur);
+          // 【2.1.19】结构异常的段（段头一串纯音频碎块 / ffmpeg 读不了原文件）
+          // 一律换对齐副本，否则播放器只拿到「静止画面 / 黑屏」。
+          let useAbs = abs;
+          let idxUse = idx;
+          if (idx.skipped || idx.bad) {
+            const al = await recIndex.getAligned(cfg, abs, idx);
+            if (al && al.path && al.path !== abs) {
+              try {
+                const ast = await fsp.stat(al.path);
+                const aidx = await recIndex.getIndex(cfg, al.path, ast);
+                if (aidx) { useAbs = al.path; idxUse = aidx; }
+              } catch (_) {}
+            }
+          }
+          const ok = await recIndex.streamIndexed(ctx.res, useAbs, idxUse, relMs, dur);
           if (ok || ctx.res.headersSent || ctx.res.writableEnded || ctx.res.destroyed) return;
         }
       }
@@ -792,7 +806,10 @@ function routes(app, deps) {
         const abs = reclayout.absOf(cfg, mtxPath, String(s.file || s.name || ''));
         if (!abs) continue;
         if (fs.existsSync(abs)) {
-          locals.push({ abs, start: s.start, dur: Math.max(0.1, (s.end - s.start) / 1000) });
+          // 【2.1.19】段头有纯音频碎块 / 原文件 ffmpeg 读不了 → 用对齐副本，
+          // 否则 concat 裁剪出来的片子同样会「画面不动」
+          const segAbs = await alignedIfNeeded(cfg, abs);
+          locals.push({ abs: segAbs, start: s.start, dur: Math.max(0.1, (s.end - s.start) / 1000) });
           continue;
         }
         const row = s.archived
@@ -956,6 +973,51 @@ function ffmpegCut(bin, locals, clipStart, clipSec, outPath, tmpDir) {
   return runOnce(false).catch((e) => {
     if (!AUDIO_MUX_ERROR.test(String(e && e.message))) throw e;
     return runOnce(true);
+  });
+}
+
+/**
+ * 【2.1.19】结构异常的段 → 对齐副本。
+ *
+ * 两道判据：
+ *   1. 索引里 skipped>0：段头有一串纯音频碎块（MediaMTX 触发录制刚起头时会这样）。
+ *      拼流本身不会失败，但时间轴从 0 起、画面要从段内 +9 秒才出现 ——
+ *      「回放画面是静止的」。用 recIndex.getAligned 生成 tfdt 归零到首个视频碎块
+ *      的副本（只改几个 4/8 字节偏移，不转码、不解码）。
+ *   2. 索引里 bad=1：上次拼流后 ffmpeg 读不了原文件（`trun track id unknown`）。
+ * 任何一步拿不到索引/生成失败，都退回原文件，行为与旧版一致。
+ */
+async function alignedIfNeeded(cfg, abs, stIn) {
+  try {
+    let st = stIn;
+    if (!st) { try { st = await fsp.stat(abs); } catch (_) { return abs; } }
+    const idx = await recIndex.getIndex(cfg, abs, st);
+    if (!idx || (!idx.skipped && !idx.bad)) return abs;
+    const al = await recIndex.getAligned(cfg, abs, idx);
+    return (al && al.path) || abs;
+  } catch (_) {
+    return abs;
+  }
+}
+
+/**
+ * 拼流产物 ffmpeg 到底能不能解？只解封装不解码（-c copy -f null），
+ * 一个 1 分钟 3 MB 的段约 15 毫秒，比让用户对着黑屏猜便宜得多。
+ * 返回 false 表示「原文件读不了」，调用方据此标记索引并改投对齐副本。
+ */
+function probeDecodable(bin, filePath) {
+  return new Promise((resolve) => {
+    if (!bin || !filePath) return resolve(true);
+    let proc;
+    try {
+      proc = spawn(bin, ['-hide_banner', '-v', 'error', '-i', filePath,
+        '-map', '0:v:0?', '-c', 'copy', '-f', 'null', '-'], { windowsHide: true });
+    } catch (_) { return resolve(true); }
+    let err = '';
+    proc.stderr.on('data', (d) => { err = (err + d.toString('utf8')).slice(-400); });
+    proc.on('error', () => resolve(true));       // 探测本身失败 → 不改变行为
+    proc.on('close', () => resolve(!/error reading header|no tfhd was found|Invalid data found/i.test(err)));
+    setTimeout(() => { try { proc.kill('SIGKILL'); } catch (_) {} resolve(true); }, 8000).unref();
   });
 }
 

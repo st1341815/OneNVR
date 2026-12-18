@@ -726,7 +726,70 @@ test('recordingIndex: 侧车缓存（按签名失效，版本号变化重建）'
   fs.writeFileSync(sidePath, JSON.stringify(raw));
   recIndex.resetCache();
   const b = await recIndex.getIndex(cfg, abs, st);
-  assert.ok(b && b.v === 3, '旧版本侧车应被忽略并重建');
+  assert.ok(b && b.v === 4, '旧版本侧车应被忽略并重建');
+});
+
+/* ------------------- 段头纯音频碎块（2.1.19：回放画面静止的根因） ------------------- */
+
+test('recordingIndex: 段头一串纯音频碎块也能建索引，并生成对齐副本（tfdt 归零到首个视频碎块）', async () => {
+  const recIndex = require('../onenvr/app/server/src/media/recordingIndex');
+  const cfg = { dataDir: path.join(tmp, 'align-data') };
+  const ftyp = mp4box('ftyp', Buffer.from('isom', 'latin1'), u32b(512));
+  const moov = mp4box('moov', mp4trak(1, 90000, 'vide'), mp4trak(2, 16000, 'soun'));
+  // 真实 mdat 是几百 KB；这里用 4 KB 填充，否则对齐副本会小到被「至少 1 KB」的兜底挡掉
+  const mdat = mp4box('mdat', Buffer.alloc(4096, 0x41));
+
+  // MediaMTX 触发录制刚起头的真实形状：先 3 个纯音频碎块，之后才是 1+2
+  const a1 = mp4moof(1, [mp4traf(2, 0, 1)]);
+  const a2 = mp4moof(2, [mp4traf(2, 16384, 1)]);
+  const a3 = mp4moof(3, [mp4traf(2, 32768, 1)]);
+  const v1 = mp4moof(4, [mp4traf(1, 872887, 1), mp4traf(2, 147456, 1)]);
+  const v2 = mp4moof(5, [mp4traf(2, 162816, 1), mp4traf(1, 919957, 1)]);
+  const abs = path.join(tmp, 'audio-lead.mp4');
+  fs.writeFileSync(abs, Buffer.concat([
+    ftyp, moov, a1, mdat, a2, mdat, a3, mdat, v1, mdat, v2, mdat,
+  ]));
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(abs, old, old);
+
+  recIndex.resetCache();
+  const st = fs.statSync(abs);
+  const idx = await recIndex.getIndex(cfg, abs, st);
+  assert.ok(idx, '前导纯音频碎块不能再让索引整体判死（旧实现直接 null → 回放退引擎 → 静止画面）');
+  assert.strictEqual(idx.skipped, 3, '要记住跳过了几个纯音频碎块');
+  assert.strictEqual(idx.frags.length, 2);
+  assert.deepStrictEqual(idx.frags.map((f) => f.ms), [0, 523]);
+
+  // 对齐副本：时间轴从第一个视频碎块算，ffmpeg 才会「一开始就有画面」
+  const al = await recIndex.getAligned(cfg, abs, idx);
+  assert.ok(al && al.path && al.path !== abs, '应生成对齐副本');
+  // 副本刚写出来，getIndex 会按「还在录」拒收 —— 把 mtime 推回 10 分钟前再读
+  const alSt = fs.statSync(al.path);
+  assert.ok(alSt.size > 1024, '对齐副本不能是空文件');
+  fs.utimesSync(al.path, old, old);
+  const aidx = await recIndex.getIndex(cfg, al.path, fs.statSync(al.path));
+  assert.ok(aidx, '对齐副本本身结构正常');
+  assert.strictEqual(aidx.skipped, 0);
+  assert.deepStrictEqual(aidx.frags.map((f) => f.ms), [0, 523]);
+
+  // 结构正常的段不该多此一举
+  const plain = path.join(tmp, 'normal.mp4');
+  fs.writeFileSync(plain, Buffer.concat([
+    ftyp, moov,
+    mp4moof(1, [mp4traf(1, 0, 1)]), mdat,
+    mp4moof(2, [mp4traf(1, 90000, 1)]), mdat,
+  ]));
+  fs.utimesSync(plain, old, old);
+  const pidx = await recIndex.getIndex(cfg, plain, fs.statSync(plain));
+  assert.strictEqual(pidx.skipped, 0);
+  const same = await recIndex.getAligned(cfg, plain, pidx);
+  assert.strictEqual(same.path, plain, '正常段原样返回，不做无谓拷贝');
+
+  // 标记「ffmpeg 读不了原文件」后也要走对齐副本
+  recIndex.markBad(cfg, abs, idx);
+  assert.strictEqual(idx.bad, 1);
+  const al2 = await recIndex.getAligned(cfg, abs, idx);
+  assert.ok(al2.path !== abs);
 });
 
 /* ------------------------------------------- rtsp-proxy 僵死看门狗（2.1.7） */

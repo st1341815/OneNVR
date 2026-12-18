@@ -36,7 +36,7 @@ const BUILDING = new Map();  // abs -> Promise（同一文件并发请求只建�
 const MAX_MOOF = 256 * 1024;
 const MAX_BOXES = 500000;
 const WRITING_MS = 120 * 1000;
-const INDEX_VER = 3;   // 3：tfdt 按轨道号（tfhd.track_ID）对齐，修多轨 moof 顺序不固定
+const INDEX_VER = 4;   // 3：tfdt 按轨道号对齐；4：允许前导纯音频碎块（只保留含主轨的碎块）
 
 function sigOf(st) { return st.size + ':' + Math.round(st.mtimeMs); }
 
@@ -257,24 +257,40 @@ async function buildIndex(abs, st) {
       frags.push({ s: b.start, m: b.end, e: end, seq, tf });
     }
 
-    // 时间轴只跟主轨（视频）：每个 moof 里按 track_ID 找它的 tfdt，
-    // traf 的先后顺序无关（多轨 fMP4 里这个顺序并不稳定）。
+    // 时间轴只跟主轨（视频）。
+    //
+    // 【2.1.19】此前这里要求「每个 moof 都必须有主轨的 tfdt」，缺一个就整体返回 null。
+    // 后果极重：MediaMTX 每段录像开头会先写若干**纯音频**碎块（只有 tid=2 的 traf），
+    // 视频轨的第一个碎块出现在第 9 个（实测 2026-12-18 14:29 ch03 事件段：
+    // moof 顺序 = 9 个音频-only，之后才是 1+2 交错；58/64 个碎块带视频）。
+    // 于是「事件录像」这种刚触发、时间戳对齐点特殊的段，索引一律建不出来 →
+    // 回放退回 MediaMTX 的 **record playback** 接口，而该接口在这类段上
+    // 只吐音频/极小数据 → 用户看到「回放画面是静止的 / 没有画面」。
+    // 现在：允许前面缺视频轨，只保留含主轨的碎块（音频-only 碎块直接丢掉，
+    // 它们的数据与视频碎块对应的同一时间段重复，丢掉不影响画面）。
     const mainDts = [];
-    for (const f of frags) {
-      const m = f.tf.find((t) => t.tid === mainTid);
-      if (!m) return null;
+    const keep = [];
+    for (let i = 0; i < frags.length; i++) {
+      const m = frags[i].tf.find((t) => t.tid === mainTid);
+      if (!m) continue;            // 纯音频碎块：跳过，不参与时间轴
+      keep.push(frags[i]);
       mainDts.push(m.dts);
     }
-    for (let i = 0; i < frags.length; i++) {
-      frags[i].ms = Math.round((mainDts[i] - mainDts[0]) * 1000 / timescale);
+    if (keep.length < 2) return null;
+    for (let i = 0; i < keep.length; i++) {
+      keep[i].ms = Math.round((mainDts[i] - mainDts[0]) * 1000 / timescale);
     }
-    if (frags.some((f, i) => i && f.ms < frags[i - 1].ms)) return null;
+    if (keep.some((f, i) => i && f.ms < keep[i - 1].ms)) return null;
+    const fragsOut = keep;
 
     return {
       v: INDEX_VER, sig: sigOf(st), timescale,
       file: abs,   // 侧车清理时用来判断原录像是否还在
-      header, frags,
-      durMs: frags[frags.length - 1].ms + 1000,
+      fileSize: Number(st.size) || 0,
+      skipped: frags.length - fragsOut.length,   // >0 = 有纯音频碎块被跳过，回放要先对齐
+      bad: 0,      // 运行时探测：1 = ffmpeg 读不了原文件（见 playback.js markBad）
+      header, frags: fragsOut,
+      durMs: fragsOut[fragsOut.length - 1].ms + 1000,
     };
   } finally {
     await fh.close();
@@ -535,17 +551,170 @@ async function streamIndexed(res, src, idx, fromMs, durationSec) {
   }
 }
 
+/**
+ * 整段「流式重封装」：逐碎块搬字节，不经过 ffmpeg。
+ *
+ * 【2.1.19】为什么需要：有些段（实测 MediaMTX 触发录制刚起头的事件段）开头
+ * 先写 9 个**纯音频**碎块，之后才出现视频轨。这种段：
+ *   - 位置索引以前直接判死 → 回放退回引擎 record playback；
+ *   - 而引擎 playback 在这类段上只吐几百字节就结束 → 用户看到「画面静止 / 全黑」。
+ * 索引现在会跳过纯音频碎块（见 buildIndex），拼出来的流 ffmpeg 能正常解，
+ * 但 tt 时间轴从 0 起、画面从段内 +9 秒处才开始（实测 start 9.698744）。
+ * 定位要求「点 14:29:28 → 画面就是 14:29:28」，所以先做一遍顺序重封装：
+ * 丢掉纯音频碎块、tfdt 全部归零到第一个视频碎块，输出一条干净的 fMP4。
+ *
+ * 做法与 streamIndexed 完全同源：只改 moof 里 mfhd 序号与 tfdt 那几个 4/8 字节，
+ * mdat 一个字节不动，因此**不做解码、不转码、CPU 只剩磁盘顺序读**。
+ * 输出用临时文件 + 原子 rename，并发请求互不干扰（sidecar 缓存复用）。
+ *
+ * 返回 { path } 成功（path 可能是本文件自身）；失败返回 null，调用方回退原链路。
+ */
+function alignPath(cfg, abs) {
+  if (!cfg || !cfg.dataDir) return null;
+  const h = crypto.createHash('md5').update('align:' + abs).digest('hex').slice(0, 24);
+  return path.join(cfg.dataDir, 'rec-align', h + '.mp4');
+}
+
+async function writeAligned(srcAbs, idx, outAbs, expectSize) {
+  try { await fsp.mkdir(path.dirname(outAbs), { recursive: true }); } catch (_) {}
+  const tmp = outAbs + '.tmp' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+  // 先建空文件：createWriteStream 的 open 是异步的，若不先落盘，紧接着的 fsp.stat 会 ENOENT
+  try { await fsp.writeFile(tmp, ''); } catch (_) { return null; }
+  const ws = fs.createWriteStream(tmp);
+  ws.setMaxListeners(0);   // 每个 mdat 一个 close 监听，碎块多时必然超阈值
+  let ok = false;
+  try {
+    // 用与线上同一个拼流函数，保证「能播的那份」就是被验证的那份
+    const collector = {
+      writeHead() {},
+      write(b) { return ws.write(b); },
+      end() { ws.end(); },
+      destroyed: false,
+      writableEnded: false,
+      once(ev, cb) {
+        if (ev === 'drain') ws.once('drain', () => cb());
+        else ws.once('close', () => cb(false));
+      },
+      removeListener() {},
+      on() {},
+    };
+    // fromMs=0 → 从第一个视频碎块起，后续 tfdt 全部减掉基准
+    const done = await streamIndexed(collector, srcAbs, idx, 0, 0);
+    if (!done) return null;
+    await new Promise((r, j) => {
+      ws.once('error', j);
+      ws.once('close', r);
+      if (!ws.writableEnded) ws.end();
+    });
+    const st = await fsp.stat(tmp);
+    // 兜底校验：产物必须是个能用的分段，且不比原段大，否则宁可回退原链路
+    if (!(st.size > 1024) || (expectSize && st.size > expectSize)) {
+      lastAlignErr = 'size ' + st.size + '/' + expectSize;
+      return null;
+    }
+    await fsp.rename(tmp, outAbs);
+    ok = true;
+    return { path: outAbs, size: st.size };
+  } catch (e) {
+    lastAlignErr = (e && e.message) || String(e);
+    return null;
+  } finally {
+    if (!ok) fsp.unlink(tmp).catch(() => {});
+  }
+}
+
+let lastAlignErr = '';   // 最近一次对齐失败原因（排障用：/api/playback 日志里打出来）
+const ALIGNING = new Map();   // abs -> Promise（同一文件并发只做一次）
+
+/**
+ * 取「已对齐」的段文件。返回 { path } 或 null（null = 结构正常 / 做不到，直接用原文件）。
+ * 结构正常（索引里每个碎块都含主轨）的段原样返回，不做任何多余工作。
+ */
+async function getAligned(cfg, abs, idx) {
+  // skipped=0 表示结构正常（每个碎块都含主轨），原文件直接可用
+  const bad = idx && (idx.skipped > 0 || idx.bad);
+  if (!cfg || !cfg.dataDir || !idx || !bad) return { path: abs, reused: true };
+  const out = alignPath(cfg, abs);
+  if (!out) return { path: abs, reused: true };
+  const sig = idx.sig;
+  const key = out;
+  const hit = MEM.get('al:' + key);
+  if (hit && hit.sig === sig) {
+    try {
+      const st = await fsp.stat(out);
+      // 命中就刷新 mtime：pruneAligned 用「比原录像旧 1 小时」判孤儿，靠这里续命
+      const now = new Date();
+      try { await fsp.utimes(out, now, now); } catch (_) {}
+      if (st.size > 1024) return { path: out, reused: true, size: st.size };
+    } catch (_) {}
+  }
+  if (ALIGNING.has(key)) return ALIGNING.get(key);
+  const job = (async () => {
+    let expect = 0;
+    try { expect = Number(idx.fileSize) || 0; } catch (_) {}
+    const r = await writeAligned(abs, idx, out, expect);
+    if (!r) return { path: abs, reused: false };
+    memo('al:' + key, sig, { at: Date.now() });
+    return { path: out, reused: false, size: r.size };
+  })().catch(() => ({ path: abs, reused: false }))
+    .finally(() => ALIGNING.delete(key));
+  ALIGNING.set(key, job);
+  return job;
+}
+
+/**
+ * 标记「这个段的原文件 ffmpeg 读不了」（实测：段头是一串纯音频碎块时，
+ * MP4 分片解析器会报 `trun track id unknown, no tfhd was found` / `error reading header`，
+ * 索引看着没毛病，播放器却黑屏）。标记写进侧车，下次回放直接走对齐副本。
+ * 只在「初次拼流后 ffmpeg 探测失败」时调用一次，不会反复写盘。
+ */
+function markBad(cfg, abs, idx) {
+  if (!idx || idx.bad) return false;
+  idx.bad = 1;
+  const side = sidecar(cfg, abs);
+  if (side) fsp.writeFile(side, JSON.stringify(idx)).catch(() => {});
+  return true;
+}
+
 /** 仅供测试 / 排障：清掉内存缓存 */
-function resetCache() { MEM.clear(); BUILDING.clear(); }
+
+function resetCache() { MEM.clear(); BUILDING.clear(); ALIGNING.clear(); }
 
 /** 录像被回收时同步删掉它的索引侧车（不阻塞调用方） */
 function forget(cfg, abs) {
   MEM.delete(abs);
+  const al = alignPath(cfg, abs);
+  if (al) {
+    MEM.delete('al:' + al);
+    fsp.unlink(al).catch(() => {});
+  }
   const side = sidecar(cfg, abs);
   if (side) fsp.unlink(side).catch(() => {});
 }
 
 let lastPrune = 0;
+/**
+ * 对齐副本的孤儿清理：原录像被保留策略删掉后，rec-align/ 里的副本不能越攒越多。
+ * 判据是「副本比原录像旧 1 小时以上」——getAligned 每次命中都会刷新 mtime，
+ * 正在用的副本不会被误删。每次启动 + 6 小时一轮，开销只是一次 readdir。
+ */
+async function pruneAligned(cfg) {
+  if (!cfg || !cfg.dataDir) return 0;
+  const dir = path.join(cfg.dataDir, 'rec-align');
+  let names;
+  try { names = await fsp.readdir(dir); } catch (_) { return 0; }
+  let removed = 0;
+  const now = Date.now();
+  for (const n of names) {
+    const p = path.join(dir, n);
+    try {
+      const st = await fsp.stat(p);
+      if (now - st.mtimeMs > 3600 * 1000) { await fsp.unlink(p); removed++; }
+    } catch (_) {}
+  }
+  return removed;
+}
+
 /** 启动时/定期扫一遍侧车：原录像已不在的删掉，避免随保留天数无限堆积 */
 async function prune(cfg, force) {
   const now = Date.now();
@@ -575,6 +744,8 @@ async function prune(cfg, force) {
 
 module.exports = {
   getIndex, buildIndex, fragmentAt, streamIndexed, resetCache, forget, prune,
+  getAligned, pruneAligned, markBad,
+  alignError: () => lastAlignErr,
   isProgressive,
   getArchiveIndex, forgetArchive, validBody,
   // 内部函数导出供单元测试直接验证
