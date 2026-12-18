@@ -637,6 +637,51 @@
           </div>
         </div>
 
+        <div class="cf-card" id="archiveCard">
+          <div class="cf-card-h">
+            <h3><svg viewBox="0 0 24 24"><use href="#ci-dir"/></svg>录像归档（本地缓冲 + 局域网挂载目录）</h3>
+            <span class="sp"></span>
+          </div>
+          <div class="cf-card-b">
+            <div class="form-grid st-form">
+              <label>归档开关</label>
+              <div class="radios">
+                <label class="chk"><input type="radio" name="arMode" value="off"> 关闭（只存本地）</label>
+                <label class="chk"><input type="radio" name="arMode" value="fs"> 归档到挂载目录</label>
+              </div>
+
+              <label>归档目录</label>
+              <div>
+                <select id="arFsDir"></select>
+                <input type="text" id="arFsDirCustom" placeholder="/mnt/对端NAS共享/nvr-archive" spellcheck="false" hidden>
+                <button class="tb-btn" id="btnArchiveTest" type="button">测试写入</button>
+                <span class="tip q-tip">对端 NAS 的 SMB/NFS 共享挂载到本机的目录（如 /mnt/nas/nvr-archive），需 nvr 用户可写。归档只做「已封口段拷过去 + 回放读回」，不要让引擎直接录到挂载点。</span>
+              </div>
+
+              <label>本地缓冲上限</label>
+              <div>
+                <input type="number" id="arHotMaxGB" min="0" max="100000" step="1" style="width:96px"> GB
+                <span class="tip q-tip">本地最多占这么多；超出只清理「已归档」的本地副本（未归档段永不删），本地录满仍按上面的「空间不足时」处理。</span>
+              </div>
+
+              <label>归档保留</label>
+              <div><input type="number" id="arKeepDays" min="1" max="365" style="width:96px"> 天</div>
+
+              <label>裁剪时长上限</label>
+              <div>
+                <input type="number" id="arClipMaxMin" min="1" max="60" style="width:96px"> 分钟
+                <span class="tip q-tip">裁剪已归档段时需临时拷回本地，太长会顶爆缓冲；超过上限会提示缩短</span>
+              </div>
+            </div>
+            <div class="st-quota" id="arStats">读取中…</div>
+            <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+              <button class="tb-btn primary" id="btnArchiveSave" type="button">保存归档设置</button>
+              <button class="tb-btn" id="btnArchiveRun" type="button">立即归档</button>
+              <button class="tb-btn" id="btnArchiveBackfill" type="button">存量回填</button>
+            </div>
+          </div>
+        </div>
+
         <div class="cfg-foot">
           <span class="tb-spacer"></span>
           <button class="tb-btn primary" id="btnStorageSave">保存并应用</button>

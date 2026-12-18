@@ -34,6 +34,7 @@ const rtspProxy = require('./media/rtsp-proxy');
 const transcode = require('./media/transcode');
 const motion = require('./media/motion');
 const alerts = require('./sys/alerts');
+const offload = require('./sys/offload');
 const hlsProxy = require('./media/hls-proxy');
 const scheduler = require('./scheduler');
 const ipFollow = require('./net/ip-follow');
@@ -527,6 +528,8 @@ async function main() {
 
   /* ---------------- 录像计划 ---------------- */
   scheduler.start(cfg);
+  // 录像归档（本地缓冲 + 局域网归档目录）：未启用时 tick 只做一次配置读取
+  offload.start(cfg);
 
   /* ---------------- 录像监控（断流巡检 / 每日日报 / 源端巡检） ----------------
    * 数据来自 recordings 索引与通道表；推送走 sys/notify 的多通道层。
@@ -581,6 +584,7 @@ async function main() {
     clearInterval(ipFollowTimer);
     clearInterval(motionTimer);
     scheduler.stop();
+    offload.stop();
     monitorApi.stop();
     motion.stopAll();
     // 先停 ffmpeg 再停引擎：转码进程推流依赖 MediaMTX，倒过来会留下孤儿进程

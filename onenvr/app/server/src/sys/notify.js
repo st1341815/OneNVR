@@ -41,7 +41,7 @@ const DEFAULTS = {
   enabled: false,
   events: {
     motion: true, offline: true, online: true, stall: true, disk: true, 'ip-follow': true,
-    outage: true, upstream: true, report: true, test: true,
+    outage: true, upstream: true, report: true, test: true, archive: true,
   },
   minIntervalSec: 60,       // 同类事件最小间隔，防刷屏
   quietFrom: '',           // HH:MM，免打扰开始
@@ -55,6 +55,7 @@ const KIND_LABEL = {
   online: '通道恢复',
   stall: '录像停滞',
   disk: '存储告警',
+  archive: '归档告警',
   'ip-follow': 'IP 自动跟随',
   outage: '录像断流',
   upstream: '源端巡检',

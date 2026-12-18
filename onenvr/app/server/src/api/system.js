@@ -14,6 +14,8 @@ const backupScope = require('../sys/backup-scope');
 const backupJson = require('../sys/backup-json');
 const secret = require('../util/secret');
 const scheduler = require('../scheduler');
+const offload = require('../sys/offload');
+const archiveFs = require('../util/archiveFs');
 const { HttpError } = require('../util/http');
 const { requireAuth, requireRole, publicUser } = require('./auth');
 
@@ -321,7 +323,87 @@ function routes(app, deps) {
       diskState: scheduler.getDiskState(),
       retentionDays: cfg.record.defaultRetentionDays,
       diskFullPolicy: cfg.diskFullPolicy,
+      archive: offload.stats(),
     };
+  });
+
+  /* ---------------- 录像归档（本地缓冲 + 局域网 SMB/NFS 挂载目录） ---------------- */
+
+  function archivePublic() {
+    const ac = offload.readConfig();
+    return {
+      ok: true,
+      config: {
+        mode: ac.mode, fsDir: ac.fsDir, enabled: ac.enabled,
+        hotMaxGB: ac.hotMaxGB, hotDays: ac.hotDays,
+        concurrency: ac.concurrency, keepDays: ac.keepDays,
+        clipMaxMin: ac.clipMaxMin, cacheGB: ac.cacheGB,
+      },
+      stats: offload.stats(ac),
+      videoDirs: fnos.candidateVideoDirs(cfg),
+    };
+  }
+
+  app.get('/api/system/archive', (ctx) => {
+    requireAuth(ctx);
+    return archivePublic();
+  });
+
+  app.put('/api/system/archive', (ctx) => {
+    const me = requireRole(ctx, ['admin']);
+    const patch = ctx.body || {};
+    const fields = ['mode', 'fsDir', 'hotMaxGB', 'hotDays', 'concurrency', 'keepDays', 'clipMaxMin'];
+    const p = {};
+    for (const k of fields) if (patch[k] !== undefined) p[k] = patch[k];
+    const r = offload.saveConfig(p);
+    if (!r.ok) {
+      const e = new HttpError(400, '归档设置未保存：' + Object.values(r.errors).join('；'));
+      e.fields = r.errors;
+      throw e;
+    }
+    try {
+      db.get().run('INSERT INTO audit (ts,user_id,username,action,target,detail,ip) VALUES (?,?,?,?,?,?,?)',
+        Date.now(), me.id, me.username, 'archive-save', r.cfg.fsDir || '', JSON.stringify(p).slice(0, 300), ctx.ip || '');
+    } catch (_) {}
+    log.info('归档设置已保存：模式=' + r.cfg.mode + '，目录=' + (r.cfg.fsDir || '—') +
+      '，本地缓冲=' + r.cfg.hotMaxGB + ' GB，归档保留=' + r.cfg.keepDays + ' 天');
+    return archivePublic();
+  });
+
+  app.post('/api/system/archive/test', async (ctx) => {
+    requireRole(ctx, ['admin']);
+    const dir = String((ctx.body && ctx.body.fsDir) || offload.readConfig().fsDir || '').trim();
+    if (!dir || !path.isAbsolute(dir) || dir === '/' || dir.includes('..')) {
+      throw new HttpError(400, '请填写归档目录的绝对路径（对端 NAS 共享挂载点）');
+    }
+    if (!settings.isAllowedDir(dir)) {
+      throw new HttpError(400, '只允许飞牛存储卷 / 挂载点目录（/vol*、/mnt/*、/volume*、/media/* 或已授权目录）');
+    }
+    const r = await archiveFs.test(dir);
+    return r.ok
+      ? { ok: true, dir, message: '测试写入成功（写入 / 落位 / 读回 / 删除 均正常）' }
+      : { ok: false, dir, error: r.error || '测试写入失败' };
+  });
+
+  /** 立即跑一轮归档（上传排队段 + 清理） */
+  app.post('/api/system/archive/run', async (ctx) => {
+    requireRole(ctx, ['admin']);
+    const ac = offload.readConfig();
+    if (!ac.enabled) throw new HttpError(400, '归档尚未启用（先在设置里选「归档到挂载目录」并保存）');
+    const r = await offload.trigger(cfg);
+    return { ok: true, summary: r,
+      message: '本轮：上传 ' + (r.uploaded || 0) + ' 段，失败 ' + (r.failed || 0) +
+        '，待封口 ' + (r.wait || 0) + '，缺失 ' + (r.missing || 0) +
+        '，本地清理 ' + (r.localRemoved || 0) + '，归档到期清理 ' + (r.keepRemoved || 0) };
+  });
+
+  /** 存量回填：开启归档前已索引的本地录像全部入队 */
+  app.post('/api/system/archive/backfill', (ctx) => {
+    requireRole(ctx, ['admin']);
+    const ac = offload.readConfig();
+    if (!ac.enabled) throw new HttpError(400, '归档尚未启用');
+    const n = offload.backfill();
+    return { ok: true, queued: n, message: '已把 ' + n + ' 段历史录像加入归档队列（每 30 秒自动处理 3 段）' };
   });
 
   // 按目录实际占用（可能较慢，前端按需调用）

@@ -281,8 +281,8 @@ async function buildIndex(abs, st) {
   }
 }
 
-function valid(idx, sig) {
-  return !!idx && idx.v === INDEX_VER && idx.sig === sig &&
+function validBody(idx) {
+  return !!idx && idx.v === INDEX_VER &&
     Array.isArray(idx.header) && idx.header.length > 0 &&
     Array.isArray(idx.frags) && idx.frags.length >= 2 &&
     idx.frags.every((f) => Number.isFinite(f.s) && Number.isFinite(f.m) &&
@@ -291,6 +291,10 @@ function valid(idx, sig) {
       f.tf.every((t) => Number.isFinite(t.tid) && t.tid > 0 &&
         Number.isFinite(t.off) && Number.isFinite(t.dts) &&
         (t.ver === 0 || t.ver === 1)));
+}
+
+function valid(idx, sig) {
+  return validBody(idx) && idx.sig === sig;
 }
 
 /** 取索引：内存 -> 磁盘侧车 -> 现场构建（同文件并发去重）。结构不合规返回 null */
@@ -325,6 +329,57 @@ async function getIndex(cfg, abs, st) {
   })().finally(() => BUILDING.delete(abs));
   BUILDING.set(abs, job);
   return job;
+}
+
+/**
+ * 归档段的索引：随对象存在 <key>.idx.json；本地只留一份 LRU 缓存
+ * （dataDir/rec-cache/idx/，不进 rec-index 的孤儿清理范围）。
+ * 签名用归档对象大小（本地 mtime 归档后不可得），结构不合格返回 null。
+ */
+function arcCachePath(cfg, key) {
+  if (!cfg || !cfg.dataDir) return null;
+  const h = crypto.createHash('md5').update(String(key)).digest('hex').slice(0, 24);
+  return path.join(cfg.dataDir, 'rec-cache', 'idx', h + '.json');
+}
+
+async function getArchiveIndex(cfg, fsDir, key, size) {
+  if (!key) return null;
+  const sig = 's:' + size;
+  const ck = 'arc:' + key;
+  const hit = MEM.get(ck);
+  if (hit && hit.sig === sig && validBody(hit.idx)) return hit.idx;
+  const cp = arcCachePath(cfg, key);
+  if (cp) {
+    try {
+      const raw = JSON.parse(await fsp.readFile(cp, 'utf8'));
+      if (validBody(raw) && Number(raw.archiveSize) === Number(size)) { memo(ck, sig, raw); return raw; }
+    } catch (_) {}
+  }
+  try {
+    const archiveFs = require('../util/archiveFs');
+    const buf = await archiveFs.readSmall(fsDir, key + '.idx.json', 0, 4 * 1024 * 1024);
+    if (buf && buf.length) {
+      const raw = JSON.parse(buf.toString('utf8'));
+      if (validBody(raw)) {
+        raw.archiveSize = Number(size) || raw.archiveSize || 0;
+        memo(ck, sig, raw);
+        if (cp) {
+          try {
+            await fsp.mkdir(path.dirname(cp), { recursive: true });
+            await fsp.writeFile(cp, JSON.stringify(raw));
+          } catch (_) {}
+        }
+        return raw;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function forgetArchive(cfg, key) {
+  MEM.delete('arc:' + key);
+  const cp = arcCachePath(cfg, key);
+  if (cp) fsp.unlink(cp).catch(() => {});
 }
 
 /**
@@ -390,7 +445,7 @@ async function put(res, buf) {
  * fromMs / durationSec 都是「相对本段开头」；durationSec<=0 表示推到文件尾。
  * 返回 false = 没写出任何响应（调用方可安全回退引擎）；true = 响应已接管。
  */
-async function streamIndexed(res, abs, idx, fromMs, durationSec) {
+async function streamIndexed(res, src, idx, fromMs, durationSec) {
   const at = fragmentAt(idx, fromMs);
   if (at < 0) return false;
   const endMs = durationSec > 0 ? fromMs + durationSec * 1000 : Infinity;
@@ -404,8 +459,20 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
     }
   }
 
-  let fh;
-  try { fh = await fsp.open(abs, 'r'); } catch (_) { return false; }
+  // 数据源：字符串 = 本地文件路径（原路径，字节级不变）；
+  // 对象 = 归档 source（{ readRange(s,e), createStream(s,e) }，见 util/archiveFs.makeSource）
+  const isObj = !!src && typeof src === 'object';
+  let fh = null;
+  if (!isObj) {
+    try { fh = await fsp.open(src, 'r'); } catch (_) { return false; }
+  }
+  const readAt = async (s, e) => {
+    if (!isObj) return readRange(fh, s, e);
+    try {
+      const b = await src.readRange(s, e);
+      return b && b.length === e - s ? b : null;
+    } catch (_) { return null; }
+  };
 
   let started = false;
   try {
@@ -418,7 +485,7 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
     started = true;
 
     for (const [s, e] of idx.header) {
-      const b = await readRange(fh, s, e);
+      const b = await readAt(s, e);
       if (!b || !(await put(res, b))) { res.end(); return true; }
     }
 
@@ -426,7 +493,7 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
       if (res.destroyed || res.writableEnded) break;
       if (idx.frags[i].ms >= endMs) break;
       const f = idx.frags[i];
-      const moof = await readRange(fh, f.s, f.m);
+      const moof = await readAt(f.s, f.m);
       if (!moof) break;
       // tfdt 归零（时间轴 0 = 落点）+ mfhd 序号从 1 重编
       // 只改 moof 里的这几个 4/8 字节，mdat 一个字节不动
@@ -445,7 +512,12 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
 
       // mdat 直接按字节范围流式转发，不进 JS 内存逐帧处理
       if (f.e > f.m) {
-        const rs = fs.createReadStream(abs, { start: f.m, end: f.e - 1 });
+        let rs = null;
+        try {
+          rs = isObj ? await src.createStream(f.m, f.e)
+            : fs.createReadStream(src, { start: f.m, end: f.e - 1 });
+        } catch (_) { break; }
+        if (!rs) break;
         for await (const chunk of rs) {
           if (res.destroyed || res.writableEnded) { rs.destroy(); break; }
           if (!(await put(res, chunk))) { rs.destroy(); break; }
@@ -459,7 +531,7 @@ async function streamIndexed(res, abs, idx, fromMs, durationSec) {
     if (!res.writableEnded && !res.destroyed) res.end();
     return true;
   } finally {
-    try { await fh.close(); } catch (_) {}
+    if (fh) { try { await fh.close(); } catch (_) {} }
   }
 }
 
@@ -504,6 +576,7 @@ async function prune(cfg, force) {
 module.exports = {
   getIndex, buildIndex, fragmentAt, streamIndexed, resetCache, forget, prune,
   isProgressive,
+  getArchiveIndex, forgetArchive, validBody,
   // 内部函数导出供单元测试直接验证
   _scanTopBoxes: scanTopBoxes, _walk: walk, _timescaleOf: timescaleOf,
   _tracksOf: tracksOf, _mainTrackOf: mainTrackOf, _tfdtOf: tfdtOf, _seqNoOffset: seqNoOffset,

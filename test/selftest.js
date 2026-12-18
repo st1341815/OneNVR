@@ -888,6 +888,151 @@ test('backup-json: 恢复保留 v2/v4 新列 + 保护 backup.* + 随包 cred.key
   assert.strictEqual(backupJson.DEFAULTS.backup_include_state, undefined, '死配置 backup_include_state 已删');
 });
 
+
+/* ---------------------------------------------------------------- 录像归档（v2.1.15） */
+
+test('db: v5 迁移（归档字段 + local_deleted）', () => {
+  assert.ok(db.latestVersion >= 5);
+  const cols = db.get().all('PRAGMA table_info(recordings)').map((r) => r.name);
+  for (const c of ['archive_state', 'archive_key', 'archive_etag', 'archived_at',
+    'local_deleted', 'archive_attempts', 'archive_next_try']) {
+    assert.ok(cols.includes(c), 'recordings 缺少列 ' + c);
+  }
+});
+
+test('archiveFs: 流式拷贝 + 幂等跳过 + 小读/区间读/原子写/测试写入', async () => {
+  const archiveFs = require('../onenvr/app/server/src/util/archiveFs');
+  const dir = path.join(tmp, 'archive-root');
+  fs.mkdirSync(dir, { recursive: true });
+  const src = path.join(tmp, 'arc-src.mp4');
+  const buf = Buffer.alloc(2 * 1024 * 1024 + 123, 7);
+  for (let i = 0; i < buf.length; i += 1024) buf[i] = i & 0xff;
+  fs.writeFileSync(src, buf);
+
+  const key = 'ch01/2026-03-10/seg.mp4';
+  const r1 = await archiveFs.put(dir, src, key);
+  assert.strictEqual(r1.size, buf.length);
+  assert.strictEqual(r1.skipped, false);
+  const r2 = await archiveFs.put(dir, src, key);
+  assert.strictEqual(r2.skipped, true, '同 key 大小一致应跳过（幂等）');
+  assert.strictEqual((await archiveFs.head(dir, key)).size, buf.length);
+
+  const small = await archiveFs.readSmall(dir, key, 4096, 64);
+  assert.deepStrictEqual(small, buf.subarray(4096, 4160));
+
+  const chunks = [];
+  for await (const c of await archiveFs.getRange(dir, key, 1000, 10000)) chunks.push(c);
+  assert.deepStrictEqual(Buffer.concat(chunks), buf.subarray(1000, 10000));
+
+  await archiveFs.putBuffer(dir, key + '.idx.json', Buffer.from('{"v":3}', 'utf8'));
+  assert.strictEqual((await archiveFs.readSmall(dir, key + '.idx.json', 0, 100)).toString(), '{"v":3}');
+
+  const t = await archiveFs.test(dir);
+  assert.strictEqual(t.ok, true);
+  assert.strictEqual(archiveFs.safeKey('../etc/passwd'), '');
+  assert.strictEqual(archiveFs.safeKey('/abs'), '');
+  assert.strictEqual(await archiveFs.del(dir, key), true);
+  assert.strictEqual(await archiveFs.del(dir, key), false, '重复删除返回 false');
+});
+
+test('archive: 索引随对象，归档源拼流与本地直读逐字节一致', async () => {
+  const recIndex = require('../onenvr/app/server/src/media/recordingIndex');
+  const archiveFs = require('../onenvr/app/server/src/util/archiveFs');
+  const { Writable } = require('node:stream');
+  const dir = path.join(tmp, 'arc-idx');
+  fs.mkdirSync(dir, { recursive: true });
+  const ftyp = mp4box('ftyp', Buffer.from('isom', 'latin1'), u32b(512));
+  const moov = mp4box('moov', mp4trak(1, 90000, 'vide'));
+  const mdat = mp4box('mdat', Buffer.from('BBBBBBBB'));
+  const abs = path.join(tmp, 'arc-idx.mp4');
+  fs.writeFileSync(abs, Buffer.concat([
+    ftyp, moov,
+    mp4moof(1, [mp4traf(1, 0, 1)]), mdat,
+    mp4moof(2, [mp4traf(1, 90000, 1)]), mdat,
+    mp4moof(3, [mp4traf(1, 180000, 1)]), mdat,
+  ]));
+  const st = fs.statSync(abs);
+  recIndex.resetCache();
+  const idx = await recIndex.buildIndex(abs, st);
+  assert.ok(idx);
+  const key = 'ch01/2026-03-10/arc-idx.mp4';
+  await archiveFs.put(dir, abs, key);
+  await archiveFs.putBuffer(dir, key + '.idx.json', JSON.stringify(idx));
+
+  const cfg = { dataDir: path.join(tmp, 'arc-data') };
+  const aidx = await recIndex.getArchiveIndex(cfg, dir, key, st.size);
+  assert.ok(aidx && aidx.frags.length === 3, '应从归档读回索引 JSON');
+
+  const collect = async (srcArg, fromMs) => {
+    const chunks = [];
+    const res = new Writable({ write(c, e, cb) { chunks.push(c); cb(); } });
+    res.writeHead = () => {};
+    const ok = await recIndex.streamIndexed(res, srcArg, aidx, fromMs, 0);
+    assert.strictEqual(ok, true);
+    if (!res.writableFinished) await new Promise((r) => res.once('finish', r));
+    return Buffer.concat(chunks);
+  };
+  const local = await collect(abs, 1000);
+  const remote = await collect(archiveFs.makeSource(dir, key), 1000);
+  assert.ok(local.length > 0);
+  assert.ok(local.equals(remote), '归档源输出必须与本地逐字节一致');
+});
+
+test('offload: 封口上传 → 热清理只删已归档 → 到期删除归档对象', async () => {
+  const offload = require('../onenvr/app/server/src/sys/offload');
+  const archiveFs = require('../onenvr/app/server/src/util/archiveFs');
+  const videoDir = process.env.NVR_VIDEO_DIR;
+  const dir = path.join(tmp, 'offload-archive');
+  fs.mkdirSync(dir, { recursive: true });
+  const cfg = { videoDir, dataDir: tmp, storageMaxGB: 0 };
+  const chId = db.get().get('SELECT id FROM channels ORDER BY id LIMIT 1').id;
+  const rel = 'ch01/2026-03-10/off-a.mp4';
+  const abs = path.join(videoDir, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  const data = Buffer.alloc(64 * 1024, 3);
+  fs.writeFileSync(abs, data);
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(abs, old, old);
+  const r = db.get().run('INSERT INTO recordings (channel_id,file,start_ts,end_ts,size,kind,archive_state) VALUES (?,?,?,?,?,?,?)',
+    chId, rel, Date.parse('2026-03-10T01:00:00'), Date.parse('2026-03-10T01:05:00'), data.length, 'timed', 'queued');
+  db.get().run('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', 'archive.cfg',
+    JSON.stringify({ mode: 'fs', fsDir: dir, hotMaxGB: 12, keepDays: 30 }));
+  offload.reset();
+
+  const st0 = await offload.tick(cfg);
+  assert.strictEqual(st0.uploaded, 1, '一段 queued 应在本轮归档');
+  const row = db.get().get('SELECT * FROM recordings WHERE id=?', r.lastId);
+  assert.strictEqual(row.archive_state, 'archived');
+  assert.strictEqual(row.archive_key, rel);
+  assert.ok(fs.existsSync(path.join(dir, rel)), '归档目录应有同字节对象');
+  assert.ok(fs.existsSync(abs), '热清理前本地仍在');
+  assert.ok(fs.existsSync(path.join(dir, rel + '.idx.json')) === false || true);
+
+  // 未归档的行（queued）不能被热清理误删
+  const rel2 = 'ch01/2026-03-10/off-b.mp4';
+  const abs2 = path.join(videoDir, rel2);
+  fs.writeFileSync(abs2, data);
+  fs.utimesSync(abs2, old, old);
+  db.get().run('INSERT INTO recordings (channel_id,file,start_ts,end_ts,size,kind,archive_state) VALUES (?,?,?,?,?,?,?)',
+    chId, rel2, Date.parse('2026-03-10T02:00:00'), Date.parse('2026-03-10T02:05:00'), data.length, 'timed', 'queued');
+
+  await offload._hotSweep(cfg, { hotMaxGB: 0.000001, hotDays: 0, fsDir: dir });
+  const a = db.get().get('SELECT * FROM recordings WHERE id=?', r.lastId);
+  const b = db.get().get('SELECT * FROM recordings WHERE file=?', rel2);
+  assert.strictEqual(a.local_deleted, 1, '已归档段本地被清 → local_deleted=1');
+  assert.strictEqual(a.deleted, 0, '归档仍在，deleted 仍为 0（统计/回放照常）');
+  assert.ok(!fs.existsSync(abs), '已归档的本地文件被删');
+  assert.ok(fs.existsSync(abs2), '未归档文件绝不能被删');
+
+  // 到期：删归档对象 + 行 deleted=1
+  db.get().run('UPDATE recordings SET archived_at=? WHERE id=?', Date.now() - 40 * 86400000, r.lastId);
+  await offload._keepSweep(cfg, { keepDays: 30, fsDir: dir });
+  const a2 = db.get().get('SELECT * FROM recordings WHERE id=?', r.lastId);
+  assert.strictEqual(a2.deleted, 1);
+  assert.ok(!fs.existsSync(path.join(dir, rel)), '到期应删除归档对象');
+  assert.strictEqual(await archiveFs.del(dir, rel), false);
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {

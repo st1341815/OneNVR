@@ -388,5 +388,5 @@ function toPublic(v, cfg, file) {
 
 module.exports = {
   DEFAULTS, SEGMENTS, TIMEZONES, POLICIES, QUALITIES, SOURCES, PROBE_REQUIRES, HTTP_MODES,
-  fileOf, read, validate, write, applyTo, toPublic,
+  fileOf, read, validate, write, applyTo, toPublic, isAllowedDir,
 };

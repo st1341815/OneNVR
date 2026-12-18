@@ -93,21 +93,38 @@ function spaceOf(dir) {
  * 占死几百毫秒到几秒（整站卡顿、心跳超时）。统计逻辑见 util/disk.js。
  */
 
-/** 删除最早的一批录像，给新录像腾空间 */
+/**
+ * 删除最早的一批本地录像，给新录像腾空间。
+ * 归档模式下：已归档的段只删本地副本（local_deleted=1，归档仍在），
+ * 未归档段沿用旧行为（deleted=1）—— 磁盘紧急回收不能让索引继续指向不存在的本地文件。
+ */
 function deleteOldest(cfg, limit) {
   const d = db.get();
-  const rows = d.all('SELECT id,file,size FROM recordings WHERE deleted=0 ORDER BY start_ts ASC LIMIT ?', limit);
+  const rows = d.all('SELECT id,file,size,archive_state FROM recordings WHERE deleted=0 AND local_deleted=0 ORDER BY start_ts ASC LIMIT ?', limit);
   let files = 0, bytes = 0;
   for (const r of rows) {
     const full = path.join(cfg.videoDir, r.file);
     try { fs.unlinkSync(full); } catch (_) { /* 已不存在也要更新索引 */ }
     reclayout.pruneEmptyDateDirs(full);   // 日期子目录删空后顺手回收
     recIndex.forget(cfg, full);   // 回放位置索引侧车随录像一起清掉
-    d.run('UPDATE recordings SET deleted=1 WHERE id=?', r.id);
+    if (r.archive_state === 'archived') {
+      d.run('UPDATE recordings SET local_deleted=1 WHERE id=?', r.id);
+    } else {
+      d.run('UPDATE recordings SET deleted=1, local_deleted=1 WHERE id=?', r.id);
+    }
     files++;
     bytes += Number(r.size) || 0;
   }
   return { files, bytes };
+}
+
+/** 本地实际占用（DB 口径：deleted=0 且 local_deleted=0）；DB 无行返回 null 让调用方退回目录扫描 */
+function localDbBytes(d) {
+  try {
+    const r = d.get('SELECT COALESCE(SUM(size),0) AS s, COUNT(*) AS n FROM recordings WHERE deleted=0 AND local_deleted=0');
+    if (Number(r.n) > 0 || Number(r.s) > 0) return Number(r.s) || 0;
+  } catch (_) {}
+  return null;
 }
 
 /**
@@ -210,9 +227,13 @@ async function enforceDiskPolicyInner(cfg) {
   diskState.warnPercent = warnPercent;
   diskState.storageMaxGB = maxGB;
 
-  // NVR 自身目录实际占用（配额判定依据，不受整盘其它文件影响）
-  let nvrBytes = 0;
-  try { nvrBytes = await disk.dirUsageBytes(cfg.videoDir); } catch (_) {}
+  // NVR 自身本地录像占用（配额判定依据，不受整盘其它文件影响）
+  // 归档模式下只统计「本地仍在」的行（local_deleted=0）；DB 还没有记录时退回目录扫描
+  const d = db.get();
+  let nvrBytes = localDbBytes(d);
+  if (nvrBytes === null) {
+    try { nvrBytes = await disk.dirUsageBytes(cfg.videoDir); } catch (_) { nvrBytes = 0; }
+  }
   diskState.nvrBytes = nvrBytes;
   diskState.quotaActive = limitBytes > 0;
 
@@ -257,7 +278,9 @@ async function enforceDiskPolicyInner(cfg) {
       if (limitBytes > 0) {
         // 配额模式：删到低于上限（留 2GB 余量，避免临界抖动反复触发）
         const margin = Math.min(2 * GB, limitBytes * 0.02);
-        if ((await disk.dirUsageBytes(cfg.videoDir)) < limitBytes - margin) break;
+        const dbNow = localDbBytes(db.get());
+        const curBytes = dbNow === null ? await disk.dirUsageBytes(cfg.videoDir) : dbNow;
+        if (curBytes < limitBytes - margin) break;
       } else {
         const cur = spaceOf(cfg.videoDir);
         if (!cur || (cur.usedPercent < warnPercent - 3 && cur.avail >= 2 * GB)) break;
@@ -493,8 +516,9 @@ async function indexRecordings(cfg) {
 
       const dur = await realDur(full, st.size);
       try {
-        d.run('INSERT OR IGNORE INTO recordings (channel_id,file,start_ts,end_ts,size,kind) VALUES (?,?,?,?,?,?)',
+        const r = d.run('INSERT OR IGNORE INTO recordings (channel_id,file,start_ts,end_ts,size,kind) VALUES (?,?,?,?,?,?)',
           ch.id, rel, start, start + Math.round(dur * 1000), st.size, 'timed');
+        if (r.changes && r.lastId) require('./sys/offload').enqueueRow(r.lastId);
         added++;
       } catch (_) {}
 
@@ -506,12 +530,20 @@ async function indexRecordings(cfg) {
   // 清理已不存在的文件索引。
   // 只对本轮成功读到的目录做判断，读失败的目录整段跳过 ——
   // 否则一块盘临时没挂上，就会把上面所有录像一次性判成「已删除」。
-  const rows = d.all('SELECT id,file FROM recordings WHERE deleted=0');
+  const rows = d.all('SELECT id,file,archive_state,local_deleted FROM recordings WHERE deleted=0');
   let gone = 0;
   for (const r of rows) {
     const dir = String(r.file).split('/')[0];
     if (!seenDirs.has(dir)) continue;
     if (seenFiles.has(r.file)) continue;
+    // 归档模式下本地文件不在了 ≠ 录像没了：已归档的段只标本地已删，在线率/回放回源照常
+    if (r.archive_state === 'archived') {
+      if (!r.local_deleted) {
+        d.run('UPDATE recordings SET local_deleted=1 WHERE id=?', r.id);
+        gone++;
+      }
+      continue;
+    }
     d.run('UPDATE recordings SET deleted=1 WHERE id=?', r.id);
     gone++;
   }

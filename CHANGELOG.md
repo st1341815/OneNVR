@@ -2,6 +2,39 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.15 — 录像归档：本地缓冲层 → 局域网挂载目录（自动拷贝 / 本地只留热缓冲 / 归档目录可回放可裁剪）
+
+给录像盘减负：封口的录像分段后台拷到 NAS/SMB/NFS 挂载目录，本地只留最近一段热缓冲；归档后的段**仍能回放、时间轴裁剪、导出**。
+
+- **存储管理新增「录像归档」卡片**（配置存 `settings.archive.cfg`，后端 `sys/offload.js` + `util/archiveFs.js`）：
+  - 归档模式 `mode`：`off` 关闭 / `fs` 归档到挂载目录（**只支持挂载目录，S3 仅保留字段未实现**）；
+  - 归档目录 `fsDir`：下拉选已授权目录或手填绝对路径，校验在飞牛允许目录内（`/vol*` `/mnt/*` `/volume*` `/media/*`）、存在且可写；
+  - 本地缓冲上限 `hotMaxGB`（默认 12 GB）、归档保留天数 `keepDays`（默认 30 天，到期删归档对象并删索引行）、
+    单次裁剪时长上限 `clipMaxMin`（默认 30 分钟，防超长裁剪把本地缓冲顶爆）；
+  - 按钮：保存归档设置 / **测试写入**（写 → 落位 → 读回 → 删除，全链路验证）/ **立即归档**（手动跑一轮）/ **存量回填**（开启归档前已有的本地录像全部入队）；
+  - 状态行：已归档 N 段 / 待归档 / 失败重试 / 缺失 / 本地占用（与上限）/ 上次成功时间 / 最近错误；恢复/缺失超阈值转 warn。
+- **状态机**（`recordings` 新增 `archive_state / archive_key / archive_etag / archived_at / archive_attempts / archive_next_try`，DB v5 幂等迁移 + `local_deleted`）：
+  `'' → queued → uploading → archived | failed`（退避 1m/5m/30m/2h 无限重试）、`missing`（本地文件未归档就没了，告警不重试）。
+  - 每 30 秒 tick（`offload.TICK_MS`），**无待办时只查 DB、对归档目录零系统调用**；单飞 + 每步超时（`archiveFs.withTimeout`），挂载卡死只让本轮失败退避；
+  - 只归档**封口**的分段（mtime 早于 120s，与 `recordingIndex.WRITING_MS` 一致）；一轮最多传 3 段；上传后附带 `.idx.json` 波形/关键帧索引（上传失败不影响归档判定）；
+  - 进程重启回收卡在 `uploading` 的行回 `queued`（`recover`）。
+- **本地热清理 `hotSweep`**：本地占用超 `hotMaxGB` 或已归档段超 `hotDays` 才删**已归档**的本地文件并置 `local_deleted=1`；
+  **永不删除未归档的本地文件**（写满策略 / 配额 / 保留天数到期都只删已归档或先归档）。
+- **归档保留清理 `keepSweep`**：`archived_at` 超过 `keepDays` → 删 `.idx.json` + 归档对象，并置 `deleted=1`。
+- **回放 / 导出打通归档段**（`api/playback.js`）：
+  - 段列表 `loadSegments` 合并 `archive_state='archived' AND local_deleted=1` 的段（`local:false, archived:true`），本地同时存在则不重复；
+  - `GET /api/playback/file`：本地无文件 → `archiveFs.head` + `getRange` 直接流式返回（支持 `Range`，不再 404）；
+  - `record-status` 的波形/索引按归档源读取（`archiveFs.makeSource`），归档段也有缩略图与关键帧信息；
+  - 裁剪 `POST /api/playback/clip`：命中段逐个解析，本地有走本地，本地无则从归档**临时拷回** `dataDir/tmp` 再交给 ffmpeg，用完即删（`cleanupTemps`，失败路径也删）；归档不可达 / 剪辑超 `clipMaxMin` 给明确 400/503 文案。
+- **告警与通知**：`alerts.TYPES` 新增 `archive`（连续失败 / 缺失 / 积压超 4 GB → 记事件 + 推送；恢复补一条），`notify.events` 新增 `archive: '归档告警'`（默认开）。
+- **切盘 / 备份口径**：
+  - `api/system/storage` 的估算与配额统计按 `local_deleted=0` 走（归档掉的段不占本地余量计算）；
+  - `scheduler` 的写满删旧（`deleteOldestFromDisk`）、保留天数清理、垃圾 `.part` 清理都对 `archive_state` 感知：归档到期的行删归档对象，不再只看本地文件；
+  - `sys/backup-json.js` 备份表 `recordings` 含新增归档列（`backup-scope` 动态列，恢复不丢）。
+- API：`GET/PUT /api/system/archive`（PUT 仅 admin，写 audit）、`POST /api/system/archive/test`、`POST /api/system/archive/run`、`POST /api/system/archive/backfill`。
+- 自检 29 → 33 项：`db: v5 迁移（归档字段 + local_deleted）`、`archiveFs: 流式拷贝 + 幂等跳过 + 小读/区间读/原子写/测试写入`、
+  `archive: 索引随对象，归档源拼流与本地直读逐字节一致`、`offload: 封口上传 → 热清理只删已归档 → 到期删除归档对象`。
+
 ## 2.1.14 — 告警通知页新增「录像日报」自定义模块（推送时间 + 推送内容可勾选）
 
 - **配置 → 告警通知** 里新增一块 **「录像日报」** 卡片（配置仍存在 `monitor.cfg.daily`，与录像巡检页的日报开关是同一份事实）：

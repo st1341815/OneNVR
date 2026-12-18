@@ -131,6 +131,21 @@ const MIGRATIONS = [
   ALTER TABLE channels ADD COLUMN ip_follow_at INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_ch_device_uid ON channels (device_uid);
   `,
+
+  // v5：录像归档（本地缓冲 + 局域网归档目录）。
+  //   archive_state  '' | queued | uploading | archived | failed | missing
+  //   archive_key    归档目录内相对路径，与 file 一一对应（chNN/[YYYY-MM-DD/]xxx.mp4）
+  //   local_deleted  本地文件已删但归档仍在（deleted=1 才是两端都没了）
+  `
+  ALTER TABLE recordings ADD COLUMN archive_state TEXT NOT NULL DEFAULT '';
+  ALTER TABLE recordings ADD COLUMN archive_key TEXT NOT NULL DEFAULT '';
+  ALTER TABLE recordings ADD COLUMN archive_etag TEXT NOT NULL DEFAULT '';
+  ALTER TABLE recordings ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE recordings ADD COLUMN local_deleted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE recordings ADD COLUMN archive_attempts INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE recordings ADD COLUMN archive_next_try INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS idx_rec_archive ON recordings (archive_state, local_deleted);
+  `,
 ];
 
 class Db {

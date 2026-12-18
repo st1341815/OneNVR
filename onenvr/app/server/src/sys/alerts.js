@@ -13,7 +13,7 @@ const db = require('../db');
 const log = require('../util/log');
 const notify = require('./notify');
 
-const TYPES = ['motion', 'offline', 'online', 'stall', 'disk', 'ip-follow'];
+const TYPES = ['motion', 'offline', 'online', 'stall', 'disk', 'ip-follow', 'archive'];
 
 /** 通道显示名：'02 大门' */
 function chLabel(ch) {
@@ -137,6 +137,31 @@ function disk(cfg, state) {
   }
 }
 
+/* ---------------- 归档告警 ---------------- */
+
+let archiveWas = '';
+
+/**
+ * 归档异常状态（detail 空 = 已恢复）。只在「首次告警 / 恢复 / 原因类别变化」时记事件与推送，
+ * 避免每 30 秒 tick 刷屏（与 disk() 同一套路）。
+ */
+function archive(cfg, detail) {
+  const txt = String(detail || '').trim();
+  const now = !!txt;
+  if (now === !!archiveWas) {
+    if (!now) return;
+  }
+  archiveWas = txt;
+  if (now) {
+    record('archive', null, txt);
+    log.warn('归档告警：' + txt);
+    notify.pushEvent('archive', '系统', '录像归档异常：' + txt, Date.now());
+  } else {
+    record('archive', null, '录像归档已恢复正常');
+    notify.pushEvent('archive', '系统', '录像归档已恢复正常', Date.now());
+  }
+}
+
 /* ---------------- 查询 ---------------- */
 
 function list(q) {
@@ -207,5 +232,5 @@ function clear(before) {
 }
 
 module.exports = {
-  TYPES, chLabel, record, motion, markOnline, resetOnline, stall, disk, list, summary, clear,
+  TYPES, chLabel, record, motion, markOnline, resetOnline, stall, disk, archive, list, summary, clear,
 };

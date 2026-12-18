@@ -245,6 +245,8 @@ async function loadSegments(cfg, mtxPath) {
   }
 
   items.sort((a, b) => a.start - b.start);
+  mergeArchived(items, mtxPath);
+  items.sort((a, b) => a.start - b.start);
   cache.set(mtxPath, { at: Date.now(), items });
   return items;
 }
@@ -422,6 +424,50 @@ function refineByNeighbor(cfg, segs, knownBpsValue) {
   return fixed;
 }
 
+
+/* ---------------- 归档回源（本地没有、但已在归档目录） ---------------- */
+
+/** 归档行：按「通道路径 + 段文件名」查；没有则 null */
+function archivedRowByFile(mtxPath, file) {
+  const rel = reclayout.normRel(file);
+  if (!rel) return null;
+  const d = safeDb();
+  if (!d) return null;
+  try {
+    return d.get(
+      "SELECT id,file,start_ts,end_ts,size,archive_key FROM recordings WHERE file=? AND deleted=0 AND archive_state='archived'",
+      mtxPath + '/' + rel) || null;
+  } catch (_) { return null; }
+}
+
+/** 本通道所有「本地已删、归档仍在」的行（时间轴/日历用，与本地段合并） */
+function archivedRowsOf(mtxPath) {
+  const d = safeDb();
+  if (!d) return [];
+  try {
+    return d.all(
+      "SELECT file,start_ts,end_ts,size,archive_key FROM recordings WHERE deleted=0 AND archive_state='archived' AND local_deleted=1 AND file LIKE ? ORDER BY start_ts ASC",
+      mtxPath + '/%');
+  } catch (_) { return []; }
+}
+
+function mergeArchived(items, mtxPath) {
+  const have = new Set(items.map((s) => String(s.file || '')));
+  for (const r of archivedRowsOf(mtxPath)) {
+    const relCh = String(r.file).slice(mtxPath.length + 1);
+    if (!relCh || have.has(relCh)) continue;
+    const start = Number(r.start_ts);
+    const end = Number(r.end_ts) > start ? Number(r.end_ts) : start + 60000;
+    items.push({
+      name: path.basename(relCh), start, end,
+      duration: Math.max(1, Math.round((end - start) / 1000)),
+      file: relCh, local: false, archived: true,
+      archiveKey: r.archive_key || r.file, size: Number(r.size) || 0,
+      exact: true, measured: true,
+    });
+  }
+  return items;
+}
 
 function getChannel(id, user) {
   const ch = db.get().get('SELECT * FROM channels WHERE id=?', Number(id));
@@ -609,6 +655,67 @@ function routes(app, deps) {
       }
     }
 
+    // 归档回源：本地没有该段、但已归档（local_deleted=1）→ 直接读归档目录，不请引擎
+    // （引擎 playback 只认本地 recordPath，调它只会白扫目录后报错）。挂载不可达报 503，不挂死。
+    if (!hasLocal && file) {
+      const row = archivedRowByFile(mtxPath, file);
+      if (row) {
+        const offload = require('../sys/offload');
+        const archiveFs = require('../util/archiveFs');
+        const ac = offload.readConfig();
+        if (!ac.enabled) throw new HttpError(503, '该段录像已归档，但归档目录未启用，无法回源');
+        const key = row.archive_key || row.file;
+        let h = null;
+        try { h = await archiveFs.head(ac.fsDir, key); }
+        catch (e) { throw new HttpError(503, '归档存储不可达，暂时无法回看该段：' + (e && e.message ? e.message : e)); }
+        const size = Number(h.size) || Number(row.size) || 0;
+        const disposition = 'attachment; filename="' +
+          encodeURIComponent('通道' + ch.idx + '_' + path.basename(file)) + '"';
+        const pipeArchive = async (headers) => {
+          ctx.res.writeHead(200, headers);
+          try {
+            const rs = await archiveFs.getRange(ac.fsDir, key, 0, size);
+            rs.on('error', () => { try { ctx.res.destroy(); } catch (_) {} });
+            ctx.res.on('close', () => { try { rs.destroy(); } catch (_) {} });
+            rs.pipe(ctx.res);
+          } catch (e) {
+            log.warn('归档整段回源失败：' + key + ' — ' + (e && e.message ? e.message : e));
+            try { ctx.res.destroy(); } catch (_) {}
+          }
+        };
+        if (download) {
+          await pipeArchive({
+            'Content-Type': 'video/mp4',
+            'Content-Length': String(size),
+            'Content-Disposition': disposition,
+            'Cache-Control': 'no-store',
+          });
+          return;
+        }
+        // 有位置索引 → 虚拟流（落点精确，整段回放 ≤2 次打开）
+        if (cfg.playbackIndex !== false && start) {
+          const relMs = await playbackOffsetMs(cfg, mtxPath, file, start, ctx.query.t);
+          if (relMs !== null) {
+            const idx = await recIndex.getArchiveIndex(cfg, ac.fsDir, key, size);
+            if (idx) {
+              let dur = Number(ctx.query.duration);
+              if (!Number.isFinite(dur) || dur <= 0) dur = 0;
+              const source = archiveFs.makeSource(ac.fsDir, key);
+              const ok = await recIndex.streamIndexed(ctx.res, source, idx, relMs, dur);
+              if (ok || ctx.res.headersSent || ctx.res.writableEnded || ctx.res.destroyed) return;
+            }
+          }
+        }
+        // 兜底：整段顺序读（老式普通 mp4 / 没有索引的段）
+        await pipeArchive({
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(size),
+          'Cache-Control': 'private, max-age=300',
+        });
+        return;
+      }
+    }
+
     // 兜底 1：MediaMTX 官方录像取流接口（服务端按 start 精确切流）
     if (start && !progressive && mt.isRunning() && !ctx.res.headersSent) {
       // duration 是 playback 服务的必填项：优先用该分段真实时长，
@@ -663,16 +770,55 @@ function routes(app, deps) {
     const name = 'ch' + String(ch.idx).padStart(2, '0') + '_' +
       tsName(clipStart) + '_' + clipSec + 's.mp4';
 
-    // 没有本地文件（引擎把录像写到了别处）时，退回引擎的 playback 服务按段取流
-    const locals = hits
-      .map((s) => ({
-        abs: reclayout.absOf(cfg, mtxPath, String(s.file || s.name || '')),
-        start: s.start,
-        dur: Math.max(0.1, (s.end - s.start) / 1000),
-      }))
-      .filter((x) => x.abs && fs.existsSync(x.abs));
+    // 裁剪时长上限（clipMaxMin，默认 30 分钟）：回源归档要临时拷回本地，太长会顶爆 20 GB 缓冲
+    const offload = require('../sys/offload');
+    const archiveFs = require('../util/archiveFs');
+    const ac = offload.readConfig();
+    const clipCapMin = Math.max(1, Math.min(60, Number(ac.clipMaxMin) || 30));
+    if (clipSec > clipCapMin * 60) {
+      throw new HttpError(400, '裁剪时长 ' + clipSec + ' 秒超过上限 ' + clipCapMin + ' 分钟（可在「存储管理 → 录像归档」调整）');
+    }
 
+    // 命中段：本地有 → 直接给 ffmpeg；本地没有但已归档 → 临时拷回 dataDir/tmp（完事即删）
+    const locals = [];
+    const temps = [];
+    const tmpDir = path.join(cfg.dataDir, 'tmp');
+    const cleanupTemps = () => {
+      for (const t of temps) { try { fs.unlinkSync(t); } catch (_) {} }
+      temps.length = 0;
+    };
+    try {
+      for (const s of hits) {
+        const abs = reclayout.absOf(cfg, mtxPath, String(s.file || s.name || ''));
+        if (!abs) continue;
+        if (fs.existsSync(abs)) {
+          locals.push({ abs, start: s.start, dur: Math.max(0.1, (s.end - s.start) / 1000) });
+          continue;
+        }
+        const row = s.archived
+          ? { archive_key: s.archiveKey, file: mtxPath + '/' + reclayout.normRel(s.file) }
+          : archivedRowByFile(mtxPath, String(s.file || s.name || ''));
+        if (!row) continue;
+        if (!ac.enabled) throw new HttpError(503, '该段录像已归档，但归档目录未启用，无法裁剪');
+        fs.mkdirSync(tmpDir, { recursive: true });
+        const dest = path.join(tmpDir, 'clip-src-' + Date.now() + '-' +
+          Math.random().toString(36).slice(2, 8) + '.mp4');
+        try {
+          await archiveFs.copyToFile(ac.fsDir, row.archive_key || row.file, dest);
+        } catch (e) {
+          throw new HttpError(503, '归档存储不可达，无法裁剪：' + (e && e.message ? e.message : e));
+        }
+        temps.push(dest);
+        locals.push({ abs: dest, start: s.start, dur: Math.max(0.1, (s.end - s.start) / 1000) });
+      }
+    } catch (e) {
+      cleanupTemps();
+      throw e;
+    }
+
+    // 没有本地文件（引擎把录像写到了别处）时，退回引擎的 playback 服务按段取流
     if (!locals.length || !bin || !fs.existsSync(bin)) {
+      cleanupTemps();
       const ok = await proxyRecording(cfg, mtxPath, new Date(clipStart).toISOString(), clipSec,
         ctx.req, ctx.res, true);
       if (ok || ctx.res.headersSent || ctx.res.writableEnded || ctx.res.destroyed) return;
@@ -687,8 +833,10 @@ function routes(app, deps) {
       await ffmpegCut(bin, locals, clipStart, clipSec, out, dir);
     } catch (e) {
       try { fs.unlinkSync(out); } catch (_) {}
+      cleanupTemps();
       throw new HttpError(400, '裁剪失败：' + e.message);
     }
+    cleanupTemps();   // 临时回源文件只在 ffmpeg 读的时候需要
 
     // ffmpeg 裁剪可能要跑几秒，期间客户端关掉页面就不能再 writeHead 了
     if (ctx.res.headersSent || ctx.res.writableEnded || ctx.res.destroyed) {

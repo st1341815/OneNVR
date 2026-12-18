@@ -2562,7 +2562,7 @@
   }
 
   function evTypeLabel(t) {
-    return ({ motion: '移动侦测', offline: '通道离线', online: '通道恢复', stall: '录像停滞', disk: '存储告警', 'ip-follow': 'IP 自动跟随' })[t] || t;
+    return ({ motion: '移动侦测', offline: '通道离线', online: '通道恢复', stall: '录像停滞', disk: '存储告警', 'ip-follow': 'IP 自动跟随', archive: '归档告警' })[t] || t;
   }
 
   function fillEvChannels() {
@@ -2584,6 +2584,7 @@
       { k: 'stall', t: '录像停滞' },
       { k: 'disk', t: '存储告警' },
       { k: 'ip-follow', t: 'IP 自动跟随' },
+      { k: 'archive', t: '归档告警' },
     ];
     $('#evSummary').innerHTML = cards.map(function (x) {
       return '<div class="ev-card ' + x.k + '"><b>' + (c[x.k] || 0) + '</b><span>' +
@@ -4691,8 +4692,9 @@
       NVR.api('GET', '/api/system/storage'),
       NVR.api('GET', '/api/system/settings'),
       NVR.api('GET', '/api/system/host'),
+      NVR.api('GET', '/api/system/archive').catch(function () { return null; }),
     ]).then(function (r) {
-      SYS.storage = r[0]; SYS.settings = r[1]; SYS.host = r[2];
+      SYS.storage = r[0]; SYS.settings = r[1]; SYS.host = r[2]; SYS.archive = r[3];
       renderStorage();
     }).catch(function (e) {
       $('#stAvail').textContent = '读取失败';
@@ -4777,6 +4779,115 @@
         ? '按最近 7 天录像量估算，剩余空间还能录约 ' + Math.max(1, est.days) + ' 天'
         : '暂无录像，按 ' + s.channelCount + ' 路 × 4 Mbps 估算，还能录约 ' + Math.max(1, est.days) + ' 天')
       : '添加通道并开始录像后自动估算可录天数';
+
+    renderArchive(SYS.archive);
+  }
+
+  /* ---------------- 存储管理 · 录像归档 ---------------- */
+
+  function renderArchive(ar) {
+    if (!ar || !ar.config) {
+      var el = $('#arStats');
+      if (el) { el.className = 'st-quota muted'; el.textContent = '归档设置读取不可用（旧版后端？）'; }
+      return;
+    }
+    var cfg = ar.config;
+    $$('input[name="arMode"]').forEach(function (r) { r.checked = (r.value === cfg.mode); });
+    var sel = $('#arFsDir');
+    var list = (ar.videoDirs || []).map(function (x) { return x.path; });
+    if (cfg.fsDir && list.indexOf(cfg.fsDir) < 0) list.unshift(cfg.fsDir);
+    sel.innerHTML = '<option value="">（未选择，手动填下方路径）</option>' + list.map(function (p) {
+      return '<option value="' + esc(p) + '">' + esc(p) + '</option>';
+    }).join('') + '<option value="__custom__">自定义路径…</option>';
+    var custom = $('#arFsDirCustom');
+    if (cfg.fsDir && list.indexOf(cfg.fsDir) >= 0) {
+      sel.value = cfg.fsDir; custom.hidden = true; custom.value = '';
+    } else if (cfg.fsDir) {
+      sel.value = '__custom__'; custom.hidden = false; custom.value = cfg.fsDir;
+    } else {
+      sel.value = ''; custom.hidden = true; custom.value = '';
+    }
+    $('#arHotMaxGB').value = cfg.hotMaxGB;
+    $('#arKeepDays').value = cfg.keepDays;
+    $('#arClipMaxMin').value = cfg.clipMaxMin;
+    renderArchiveStats(ar.stats, cfg);
+  }
+
+  function renderArchiveStats(st, cfg) {
+    var el = $('#arStats');
+    if (!el) return;
+    if (!st) { el.className = 'st-quota muted'; el.textContent = '归档状态读取失败'; return; }
+    var gb = function (b) { return (Number(b || 0) / 1073741824).toFixed(2) + ' GB'; };
+    var parts = [];
+    parts.push('归档 ' + ((st.archived && st.archived.files) || 0) + ' 段 / ' + gb(st.archived && st.archived.bytes));
+    parts.push('待归档 ' + ((st.pending && st.pending.files) || 0) + ' 段 / ' + gb(st.pending && st.pending.bytes));
+    if (st.failed && st.failed.files) parts.push('失败重试 ' + st.failed.files + ' 段');
+    if (st.missing && st.missing.files) parts.push('未归档缺失 ' + st.missing.files + ' 段');
+    parts.push('本地 ' + gb(st.local && st.local.bytes) + '（上限 ' + (cfg && cfg.hotMaxGB > 0 ? cfg.hotMaxGB + ' GB' : '不限') + '）');
+    if (st.lastOkAt) parts.push('上次成功 ' + new Date(st.lastOkAt).toLocaleString());
+    if (st.lastError) parts.push('最近错误：' + st.lastError);
+    var bad = (st.missing && st.missing.files) || (Number(st.consecutiveFail) || 0) >= 3;
+    el.className = 'st-quota' + (bad ? ' warn' : (st.enabled ? '' : ' muted'));
+    el.textContent = parts.join(' · ');
+  }
+
+  function archiveDirValue() {
+    var v = $('#arFsDir').value;
+    return v === '__custom__' ? $('#arFsDirCustom').value.trim() : v;
+  }
+
+  function saveArchive() {
+    var mode = ($$('input[name="arMode"]').filter(function (r) { return r.checked; })[0] || {}).value || 'off';
+    var btn = $('#btnArchiveSave');
+    btn.disabled = true; btn.textContent = '保存中…';
+    NVR.api('PUT', '/api/system/archive', {
+      mode: mode, fsDir: archiveDirValue(),
+      hotMaxGB: $('#arHotMaxGB').value, keepDays: $('#arKeepDays').value,
+      clipMaxMin: $('#arClipMaxMin').value,
+    }).then(function (r) {
+      SYS.archive = r; renderArchive(r);
+      toast(mode === 'fs' ? '归档已启用：封口的分段将自动拷贝到归档目录' : '归档已关闭（本地录像不受影响）');
+    }).catch(function (e) {
+      toast('保存归档设置失败：' + e.message);
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '保存归档设置';
+    });
+  }
+
+  function testArchive() {
+    var dir = archiveDirValue();
+    if (!dir) { toast('请先选择或填写归档目录'); return; }
+    var btn = $('#btnArchiveTest');
+    btn.disabled = true; btn.textContent = '测试中…';
+    NVR.api('POST', '/api/system/archive/test', { fsDir: dir }).then(function (r) {
+      toast(r.ok ? (r.message || '测试写入成功') : ('测试写入失败：' + (r.error || '未知原因')));
+    }).catch(function (e) {
+      toast('测试写入失败：' + e.message);
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '测试写入';
+    });
+  }
+
+  function runArchive() {
+    var btn = $('#btnArchiveRun');
+    btn.disabled = true; btn.textContent = '归档中…';
+    NVR.api('POST', '/api/system/archive/run', {}).then(function (r) {
+      toast(r.message || '已执行');
+      return loadStoragePage();
+    }).catch(function (e) {
+      toast('立即归档失败：' + e.message);
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '立即归档';
+    });
+  }
+
+  function backfillArchive() {
+    NVR.api('POST', '/api/system/archive/backfill', {}).then(function (r) {
+      toast(r.message || '已加入队列');
+      return loadStoragePage();
+    }).catch(function (e) {
+      toast('存量回填失败：' + e.message);
+    });
   }
 
   function saveStorage() {
@@ -5693,6 +5804,15 @@
     $('#btnNetworkRefresh').addEventListener('click', loadNetworkPage);
     $('#btnSysRefresh').addEventListener('click', loadSystemPage);
     $('#btnStorageSave').addEventListener('click', saveStorage);
+    $('#btnArchiveSave').addEventListener('click', saveArchive);
+    $('#btnArchiveTest').addEventListener('click', testArchive);
+    $('#btnArchiveRun').addEventListener('click', runArchive);
+    $('#btnArchiveBackfill').addEventListener('click', backfillArchive);
+    $('#arFsDir').addEventListener('change', function () {
+      var c = $('#arFsDirCustom');
+      c.hidden = this.value !== '__custom__';
+      if (!c.hidden) c.focus();
+    });
     $('#btnNetworkSave').addEventListener('click', saveNetwork);
 
     // 访问地址一键复制（事件委托，重渲染后依然生效）

@@ -67,7 +67,7 @@ const DEFAULTS = {
 // 恢复时 settings 表里不覆盖的键（管理面 / 状态，属于当前实例）
 //   backup.cfg   备份开关、落点、S3 参数 —— 别让旧快照把备份功能自己关掉 / 退回旧落点
 //   backup.state 上次备份水位 —— 回退成旧日期会让当天再触发一次定时备份
-const PROTECTED_KEYS = ['backup.cfg', 'backup.state'];
+const PROTECTED_KEYS = ['backup.cfg', 'backup.state', 'archive.cfg'];
 
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
 
