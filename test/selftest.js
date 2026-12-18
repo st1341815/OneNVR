@@ -1281,6 +1281,34 @@ test('offload: 封口上传 → 热清理只删已归档 → 到期删除归档�
   assert.strictEqual(await archiveFs.del(dir, rel), false);
 });
 
+/* ---------------------------------------------------------------- 6.5 前端唯一入口（静态检查） */
+
+test('ui: 录像日报只在「配置 · 录像巡检」一处配置（告警通知页不再有日报卡/开关/时间）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'onenvr/app/server/public/monitor.js'), 'utf8');
+  // 截出两个面板的函数体：paintMonitorPanel → 下一个「3.2 源端巡检」；paintAlertPanel → 下一个 var nfRows
+  const mon = src.slice(src.indexOf('function paintMonitorPanel()'), src.indexOf('/* ---------- 3.2 源端巡检'));
+  const alt = src.slice(src.indexOf('function paintAlertPanel()'), src.indexOf('var nfRows = [];'));
+  assert.ok(mon.length > 200 && alt.length > 200, '面板函数体没截到');
+
+  // 巡检页：有整张日报卡（开关 / 时间 / 内容 / 三个按钮），并绑定了卡片事件
+  assert.ok(mon.includes('dailyCardHtml()'), '巡检页应渲染录像日报卡');
+  assert.ok(mon.includes('paintDailyCard()'), '巡检页应绑定日报卡事件');
+  assert.ok(src.includes("fieldToggle('nfDailyOn', '启用录像日报'"), '日报卡应有启用开关');
+  assert.ok(src.includes("id=\"nfDailyTime\""), '日报卡应有推送时间');
+  assert.ok(src.includes("id=\"nfDailyItems\""), '日报卡应有推送内容勾选');
+  // 巡检页原来那套重复控件（启用每日日报 / 日报推送时间）已删
+  assert.ok(!src.includes("'启用每日日报'"), '巡检页旧的「启用每日日报」应已删除');
+  assert.ok(!src.includes("'日报推送时间（HH:MM）'"), '巡检页旧的「日报推送时间」应已删除');
+  assert.ok(!mon.includes("monDailyOn") && !mon.includes("monDailyTime"), '巡检页不应再有 monDaily* 控件');
+  // 巡检页的「保存」不再连带写 daily（存量值由 validate 的 clone 保留）
+  assert.ok(!/patch\s*=\s*\{[^}]*daily:/.test(mon), '巡检页保存不应带 daily');
+
+  // 告警通知页：不再渲染日报卡、不绑日报事件、保存时不顺带存日报
+  assert.ok(!alt.includes('dailyCardHtml'), '告警通知页不应再有录像日报卡');
+  assert.ok(!alt.includes('paintDailyCard'), '告警通知页不应再绑日报事件');
+  assert.ok(!alt.includes('saveDaily'), '告警通知页保存不应再顺带存日报');
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {

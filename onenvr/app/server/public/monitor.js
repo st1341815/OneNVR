@@ -646,12 +646,10 @@
     if (!host) return;
     var c = S.cfg || {};
     var d = c.config || {};
-    var dq = d.daily || {};
     host.innerHTML = cfgHead('录像巡检',
         '<button class="tb-btn" id="monScanNow" type="button">立即巡检</button>' +
-        '<button class="tb-btn" id="monReportNow" type="button">立即推送日报</button>' +
         '<button class="tb-btn primary" id="monSaveCfg" type="button">保存</button>') +
-      card('断流巡检与每日日报',
+      card('断流巡检',
         '<div class="mon-form">' +
         fieldToggle('monEnabled', '启用断流巡检', d.enabled) +
         fieldNum('monThreshold', '断流阈值（分钟）', d.thresholdMin, '超过这么久没有新录像就告警', 1, 1440) +
@@ -659,10 +657,12 @@
         fieldNum('monRepeat', '同通道重推间隔（分钟）', d.alertRepeatMin, '0 = 只提醒一次', 0, 1440) +
         fieldNum('monFloor', '断流清单最小间隔（分钟）', d.outageFloorMin, '档案统计里低于此值的缝隙不算', 1, 60) +
         fieldToggle('monMotionSkip', '事件录像（motion）模式不判断流', d.motionSkip) +
-        fieldToggle('monDailyOn', '启用每日日报', dq.enabled) +
-        fieldTime('monDailyTime', '日报推送时间（HH:MM）', dq.time) +
         '</div>') +
+      dailyCardHtml() +
       '<div class="cfg-foot"><span class="hint" id="monCfgOut"></span></div>';
+
+    // 日报的启用/时间/内容/按钮全部在这张卡里（全系统唯一入口，2.1.21 从告警通知页搬来）
+    paintDailyCard();
 
     $('#monSaveCfg').addEventListener('click', function () {
       var patch = {
@@ -672,7 +672,6 @@
         alertRepeatMin: Number($('#monRepeat').value),
         outageFloorMin: $('#monFloor').value === '' ? undefined : Number($('#monFloor').value),
         motionSkip: $('#monMotionSkip').checked,
-        daily: { enabled: $('#monDailyOn').checked, time: $('#monDailyTime').value.trim() },
       };
       api('PUT', '/api/monitor/config', patch).then(function (r) {
         S.cfg = r;
@@ -689,12 +688,6 @@
           return 'ch' + pad2(it.idx) + ' ' + it.name + '（' + fmtDur(it.gapMs) + '）';
         }).join('；');
       }).catch(function (e) { toast(e.message, true); });
-    });
-
-    $('#monReportNow').addEventListener('click', function () {
-      api('POST', '/api/monitor/report', {}).then(function (r) {
-        $('#monCfgOut').textContent = '日报 ' + r.date + '：' + (r.push && r.push.sent ? '已发出 ' + r.push.sent + ' 条' : '未发出（' + ((r.push && r.push.skipped) || '无启用通道') + '）');
-      }).catch(function (e) { toast('发送失败：' + e.message, true); });
     });
   }
 
@@ -758,12 +751,8 @@
     if (!host) return;
     if (!isAdmin()) { host.innerHTML = notice('告警通知', '仅管理员可以查看与修改推送通道'); return; }
     host.innerHTML = loading('告警通知');
-    Promise.all([
-      api('GET', '/api/monitor/notify'),
-      api('GET', '/api/monitor/config'),
-    ]).then(function (res) {
-      S.notify = res[0];
-      S.cfg = res[1];
+    api('GET', '/api/monitor/notify').then(function (r) {
+      S.notify = r;
       paintAlertPanel();
     }).catch(function (e) {
       host.innerHTML = notice('告警通知', '读取失败：' + e.message);
@@ -794,10 +783,7 @@
         '</div></div></div>') +
       '<div class="mon-sub" style="margin:14px 0 6px">推送通道 <span class="mon-sub">钉钉（含加签）/ 飞书 / 企业微信 / 邮件 SMTP / 通用 Webhook，可多条并存</span></div>' +
       '<div id="nfChList"></div>' +
-      dailyCardHtml() +
       '<div class="cfg-foot"><span class="hint" id="nfOut"></span></div>';
-
-    paintDailyCard();
 
     paintChannelRows();
     // 时间选择框旁「清空」按钮：重置为留空 = 不启用（<input type="time"> 空值合法）
@@ -817,10 +803,7 @@
     });
     $('#nfSave').addEventListener('click', function () {
       readChannelRows();
-      saveChannels().then(function () {
-        // 「保存并应用」顺带存日报设置；日报不合法不该拦住通道保存
-        return saveDaily(true).catch(function (e) { toast('通道已保存，但录像日报未保存：' + e.message, true); });
-      }).catch(function (e) { toast('保存失败：' + e.message, true); });
+      saveChannels().catch(function (e) { toast('保存失败：' + e.message, true); });
     });
     $('#nfTest').addEventListener('click', function () {
       readChannelRows();
@@ -963,7 +946,8 @@
     });
   }
 
-  /* ---------- 3.3b 录像日报（告警通知页里的自定义模块；配置存 monitor.cfg.daily） ---------- */
+  /* ---------- 3.1b 录像日报（「配置 · 录像巡检」页，全系统唯一入口；配置存 monitor.cfg.daily）
+     2.1.21 从「告警通知」页整体搬来：开关 / 推送时间 / 推送内容 / 预览 / 立即推送 / 保存 都在这张卡里 ---------- */
   var DAILY_ITEMS_FALLBACK = [
     ['summary', '总体概览', '通道数、平均在线率、录像文件数、平均在线 / 闲置、最长连续 / 最长断流'],
     ['channels', '各通道明细', '每个通道一行：在线时长、在线率、文件数、最长断流'],
@@ -986,7 +970,7 @@
     (dq.items.length ? dq.items : dailyMeta().map(function (m) { return m.key; })).forEach(function (k) { picked[k] = 1; });
     return card('录像日报',
       '<p class="cf-note-line" style="margin-bottom:8px">每天到点把昨天的录像统计推到通道；由后台巡检触发（约 20 秒内）。' +
-      '发出的前提是上面「推送哪些事件」里勾着「录像日报」。</p>' +
+      '发出的前提是「配置 → 告警通知」的「推送哪些事件」里勾着「录像日报」，并且配了至少一条启用的推送通道。</p>' +
       '<div class="mon-form">' +
       fieldToggle('nfDailyOn', '启用录像日报', dq.enabled) +
       '<div class="mon-field"><label for="nfDailyTime">推送时间（每天，HH:MM）</label>' +
@@ -1036,6 +1020,14 @@
         toast('保存失败：' + e.message, true);
       });
     });
+    // 巡检页对操作员也可见，但 PUT /api/monitor/config 与 POST /api/monitor/report 只开给管理员
+    if (!isAdmin()) {
+      ['#nfDailySave', '#nfDailySend'].forEach(function (sel) {
+        var b = $(sel);
+        if (b) { b.disabled = true; b.title = '仅管理员可以修改录像日报'; }
+      });
+      if ($('#nfDailyOut')) $('#nfDailyOut').textContent = '仅管理员可以修改（当前为只读）';
+    }
     $('#nfDailyPrev').addEventListener('click', function () {
       var d = readDaily();
       if (!d.items.length) { toast('推送内容至少选一项', true); return; }
