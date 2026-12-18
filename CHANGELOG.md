@@ -2,6 +2,31 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.16 — 修「事件中心永远是空的」：移动侦测拉的子码流代理没被唤起（404 秒退）
+
+**现场**（2.1.15 装机后）：3 路都开了移动侦测、`events` 表 0 行；`mediamtx.log` 里刷屏
+`closed: no stream is available on path 'ch01_sub' / 'ch02_sub' / 'ch03_sub'`。
+
+**根因**（两处叠加）：
+1. **移动侦测 ffmpeg 拉的是「子码流」path（`chNN_sub`）**，而子码流代理是按需的
+   （rtsp-proxy 只在有人看 HLS 时 `touch` 才起 ffmpeg 推流）。侦测进程从不 touch，
+   引擎上永远没有 publisher → 侦测 ffmpeg DESCRIBE 直接 404 立刻退出 → 指数退避重试 →
+   一路空转，`alerts.motion` 一次都调不到，事件表只能是空的。
+2. **没有子码流的通道 path 拼错**：旧 `urlOf` 拼成 `chNN_main`，但引擎上主码流的 path
+   就叫 `chNN`（无后缀）——这类通道同样是 404，永远检不到。
+
+**修**：
+- `media/rtsp-proxy.js` `reload()`：「侦测要用的那一路」也常驻（`always`）——
+  有子码流 → `chNN_sub` 常驻；没有子码流 → `chNN`（主码流）常驻。
+  不再依赖有人看画面，侦测进程随时有流可拉；关掉侦测后自动回落按需（空闲即回收）。
+- `media/motion.js`：
+  - 新增 `pathOf(ch)` 统一 path 命名（`chNN_sub` / `chNN`），`urlOf` 改用它（修掉 `chNN_main`）；
+  - 退避策略：代理已在推流（`status().running`）但流还没 ready 时**快速重试 2 秒**
+    （最多 10 次），不再让 404 秒退把指数退避顶到 60 秒（否则画面里有人走过也记不到事件）；
+  - 找不到 ffmpeg 时打一条 warn（只打一次），不再静默不启动。
+- 自检 33 → 34 项：`rtsp-proxy: 开移动侦测的通道子码流常驻`（path 命名、无子码流走主码流、
+  开侦测的 `_sub` 常驻且 running、没开侦测的 `_sub` 仍按需、关侦测回落）。
+
 ## 2.1.15 — 录像归档：本地缓冲层 → 局域网挂载目录（自动拷贝 / 本地只留热缓冲 / 归档目录可回放可裁剪）
 
 给录像盘减负：封口的录像分段后台拷到 NAS/SMB/NFS 挂载目录，本地只留最近一段热缓冲；归档后的段**仍能回放、时间轴裁剪、导出**。

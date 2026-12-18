@@ -633,8 +633,15 @@ function reload(cfg, channels, force) {
       for (const profile of ['main', 'sub']) {
         const url = profile === 'sub' ? (ch.sub_url || '') : (ch.main_url || '');
         if (!url) continue;
-        // 录像只发生在主码流；这一路必须常驻，否则录像会断
-        const always = profile === 'main' && ch.record_mode !== 'off';
+        // 录像只发生在主码流；这一路必须常驻，否则录像会断。
+        // 【2.1.16】开移动侦测的通道，侦测 ffmpeg 拉的是「子码流」（没子码流才拉主码流）：
+        // 那一路若仍按需（无人看 HLS 就 park），引擎上永远没有 publisher，
+        // 侦测 ffmpeg 的 RTSP DESCRIBE 直接 404 秒退 → 事件中心永远是空的（真机踩到）。
+        // 所以「侦测要用的那一路」也常驻：有子码流常驻 sub，没子码流常驻 main。
+        const hasSub = !!ch.sub_url;
+        const always = profile === 'sub'
+          ? (!!ch.motion && hasSub)
+          : (ch.record_mode !== 'off' || (!!ch.motion && !hasSub));
         want.set(pathName(ch, profile), { url, always });
       }
     }

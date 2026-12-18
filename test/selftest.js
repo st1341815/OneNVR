@@ -776,6 +776,40 @@ test('rtsp-proxy: 轮询卡顿（采样中断）不当作僵死证据', () => {
     '仅 1 次无增长采样不足以判僵死');
 });
 
+/* ------------------------------------- 移动侦测取流（2.1.16） */
+
+test('rtsp-proxy: 开移动侦测的通道子码流常驻（否则侦测拉 _sub 404 秒退 → 事件永远空）', () => {
+  const motion = require('../onenvr/app/server/src/media/motion');
+  // path 命名必须与引擎一致：主码流 chNN（无后缀）、子码流 chNN_sub
+  // （旧代码无子码流时拼成 chNN_main，引擎上根本没这个 path，一样是 404）
+  assert.strictEqual(motion.pathOf({ idx: 1, sub_url: 'rtsp://x/s' }), 'ch01_sub');
+  assert.strictEqual(motion.pathOf({ idx: 3, sub_url: '' }), 'ch03');
+  assert.strictEqual(motion.urlOf({ mediamtx: { rtspPort: 8554 } }, { idx: 3, sub_url: '' }),
+    'rtsp://127.0.0.1:8554/ch03');
+
+  const fake = () => ({
+    stderr: { on() {} }, stdout: { on() {} }, exitCode: null, killed: false,
+    on() { return this; }, kill() { this.killed = true; },
+  });
+  rtspProxy.setSpawnFactory(() => fake());
+  const cfg = { mediamtx: { rtspPort: 8554, rtmpPort: 1935 }, ffmpegBin: '/bin/true', rtspProxyIdleSeconds: 20 };
+  rtspProxy.reload(cfg, [
+    { idx: 1, enabled: 1, record_mode: 'motion', motion: 1, main_url: 'rtsp://a/1', sub_url: 'rtsp://a/1s' },
+    { idx: 2, enabled: 1, record_mode: 'timed', motion: 0, main_url: 'rtsp://b/1', sub_url: 'rtsp://b/1s' },
+    { idx: 3, enabled: 1, record_mode: 'off', motion: 1, main_url: 'rtsp://c/1', sub_url: '' },
+  ], true);
+  const byName = {};
+  rtspProxy.status().forEach((s) => { byName[s.name] = s; });
+  assert.strictEqual(byName.ch01_sub.always, true, '开侦测的子码流必须常驻');
+  assert.strictEqual(byName.ch01_sub.running, true, '常驻 = 立刻有 publisher，侦测才有流可拉');
+  assert.strictEqual(byName.ch02_sub.always, false, '没开侦测的子码流仍按需');
+  assert.strictEqual(byName.ch02_sub.running, false);
+  assert.strictEqual(byName.ch03.always, true, '没子码流时侦测拉主码流，主码流也得常驻');
+  assert.strictEqual(byName.ch03.running, true);
+  rtspProxy.stopAll();
+  rtspProxy.setSpawnFactory(null);
+});
+
 /* ---------------------------------------------------------------- 日志 */
 
 test('logs: 倒序（最新在最上）+ 方括号时间戳按记录块切分', () => {

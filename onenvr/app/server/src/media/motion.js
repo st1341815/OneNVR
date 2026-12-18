@@ -28,6 +28,7 @@ let handler = null;        // (channel, {score,newEpisode}) => void
 let cfgRef = null;
 let stopped = true;
 let nowFn = () => Date.now();   // 自测可注入时钟，验证「静默 12 秒才算新事件」
+let warnedNoBin = false;        // ffmpeg 缺失的告警只打一次，别每 30 秒刷屏
 
 function setClock(fn) { nowFn = fn || (() => Date.now()); }
 
@@ -66,7 +67,13 @@ function buildArgs(url, sensitivity) {
 
 function startOne(cfg, ch, url) {
   const bin = binOf(cfg);
-  if (!bin || !fs.existsSync(bin)) return null;
+  if (!bin || !fs.existsSync(bin)) {
+    if (!warnedNoBin) {
+      warnedNoBin = true;
+      log.warn('移动侦测无法开启：找不到 ffmpeg（' + (bin || '空路径') + '），事件中心不会有移动侦测事件');
+    }
+    return null;
+  }
   let proc;
   try {
     proc = spawn(bin, buildArgs(url, ch.motion_sensitivity), { windowsHide: true });
@@ -75,7 +82,9 @@ function startOne(cfg, ch, url) {
     return null;
   }
 
-  const st = Object.assign(createState(ch), { url, proc, startedAt: Date.now() });
+  const st = Object.assign(createState(ch), {
+    url, path: pathOf(ch), proc, startedAt: Date.now(),
+  });
 
   let buf = '';
   proc.stdout.on('data', (d) => {
@@ -99,9 +108,16 @@ function startOne(cfg, ch, url) {
     if (!cur || cur.proc !== proc) return;   // 已被主动替换/停止
     procs.delete(ch.id);
     const ran = Date.now() - st.startedAt;
-    if (ran > 60000) st.backoff = YIELD_MS;   // 稳定跑过一分钟就重置退避
-    scheduleRestart(cfg, ch, st.backoff);
-    st.backoff = Math.min(MAX_BACKOFF_MS, st.backoff * 2);
+    if (ran > 60000) { st.backoff = YIELD_MS; st.fastTries = 0; }  // 稳定跑过一分钟就重置退避
+    // 【2.1.16】代理已在推流（流马上就绪，只是引擎还没 ready）→ 快速重试，
+    // 否则 404 秒退会把指数退避顶到 60 秒，画面里有人走过也记不到事件。
+    if (st.fastTries < 10 && proxyRunning(st.path)) {
+      st.fastTries++;
+      scheduleRestart(cfg, ch, Math.min(2000, st.backoff));
+    } else {
+      scheduleRestart(cfg, ch, st.backoff);
+      st.backoff = Math.min(MAX_BACKOFF_MS, st.backoff * 2);
+    }
     if (st.stderr) log.debug('移动侦测退出（通道 ' + ch.idx + '）：' + st.stderr.trim().slice(-120));
   });
 
@@ -175,8 +191,26 @@ function latest(channelId) {
 
 function urlOf(cfg, ch) {
   const port = (cfg && cfg.mediamtx && cfg.mediamtx.rtspPort) || 8554;
-  const name = 'ch' + String(ch.idx).padStart(2, '0') + (ch.sub_url ? '_sub' : '_main');
-  return 'rtsp://127.0.0.1:' + port + '/' + name;
+  return 'rtsp://127.0.0.1:' + port + '/' + pathOf(ch);
+}
+
+/** 侦测 ffmpeg 拉的引擎 path：有子码流用 chNN_sub，没有才用 chNN（主码流，无后缀） */
+function pathOf(ch) {
+  const n = 'ch' + String(ch.idx).padStart(2, '0');
+  return ch.sub_url ? n + '_sub' : n;
+}
+
+/**
+ * 该 path 在 rtsp-proxy 里是不是「正在推流」。
+ * 代理刚被唤起 / 引擎还没 ready 时流要 1~3 秒才出得来，此时 404 秒退，
+ * 不能按普通「摄像机离线」那样指数退避（否则一次失败就等到 60 秒后）。
+ */
+function proxyRunning(path) {
+  if (!path) return false;
+  try {
+    const rtspProxy = require('./rtsp-proxy');
+    return rtspProxy.status().some((s) => s.name === path && s.running);
+  } catch (_) { return false; }
 }
 
 function stopOne(channelId) {
@@ -234,7 +268,7 @@ function status() {
 }
 
 module.exports = {
-  setHandler, setClock, sync, stopAll, status, buildArgs, thresholdOf, urlOf,
+  setHandler, setClock, sync, stopAll, status, buildArgs, thresholdOf, urlOf, pathOf,
   EPISODE_GAP_MS,
   // 自测用：不必真的拉起 ffmpeg 也能验证解析与事件分段
   __test: { onLine, createState },
@@ -242,8 +276,8 @@ module.exports = {
 
 function createState(ch) {
   return {
-    ch, url: '', proc: { killed: false, exitCode: null }, stderr: '',
-    startedAt: 0, backoff: YIELD_MS, hits: 0, lastHit: 0, lastEmit: 0, lastEventAt: 0,
+    ch, url: '', path: '', proc: { killed: false, exitCode: null }, stderr: '',
+    startedAt: 0, backoff: YIELD_MS, fastTries: 0, hits: 0, lastHit: 0, lastEmit: 0, lastEventAt: 0,
     pendingScore: 0, sawFrame: false,
   };
 }
