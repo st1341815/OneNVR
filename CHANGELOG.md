@@ -2,6 +2,31 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.25 — 实况延迟：hls.js 参数收紧（长分片下延迟被放大 3~5 倍）+ 长分片角标点出「摄像机 GOP 过长」
+
+**现场（2026-12-19）**：用户反馈实况画面「延迟超过 1 分钟」。排查结论：**NAS 侧不是瓶颈**
+（16 核 load 0.67、6 路 rtsp 代理 ffmpeg 全是 `-c:v copy`、`transcoding: 0`），真凶是
+ch03 客厅（192.168.11.42）主码流「智能编码」`smart_codec` 又变回 `on` → GOP 12 s →
+MediaMTX HLS **只能在关键帧处切片**（`hlsSegmentDuration: 1s` 只是下限）→ 分片变 12 s
+（其余 5 路都是 2 s）→ 播放器再往后垫 2 个分片 = 稳态 ~36 s，漂到 `liveMaxLatencyDurationCount`
+（5 个分片 = 60 s）才追帧，用户看到的就是「超过 1 分钟」。摄像机侧已当场把 `smart_codec` 置回 `off`。
+
+**本次只动播放器参数（`public/player.js`，后端零改动）：**
+
+```
+liveSyncDurationCount      2 → 1     // 分片 2s 时起步延迟 ~6s → ~4s
+liveMaxLatencyDurationCount 5 → 3    // 漂移上限 5 个分片 → 3 个分片（6s）就追
+maxLiveSyncPlaybackRate    （新增）1.5 // 落后时 1.5 倍速追帧，不再干等
+```
+
+- **长分片角标**：`LEVEL_LOADED` 拿到 `details.targetduration > 4` 时，在画面底部压一条
+  「分片 13s · 实况延迟约 26s+（摄像机 GOP 过长，查「智能编码」）」（`.cell .cell-lag`，
+  `app-shell.css` 新增样式；`destroy()` 一并清掉）。这样下次摄像机把智能编码自己开回去时，
+  实况页直接点出根因，不用再靠人肉排查。
+- 不改 HLS 分片策略（`hlsSegmentDuration: 1s` 已是下限，切不动是摄像机 GOP 的事），
+  也不动回放转码那条 Hls（它读的是转码后 1s 分片）。
+- 自检仍 43 项（前端改动，无服务端用例受影响）。
+
 ## 2.1.24 — 应用中心元数据：开发者改 uncle13，开发者链接指向 GitHub 项目
 
 `onenvr/manifest` 纯元数据改动，应用代码/数据库/自检零变化（自检 43 项仍全绿）：

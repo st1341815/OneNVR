@@ -221,6 +221,15 @@
   border-top-color:var(--accent);
   animation:nvr-spin .8s linear infinite;
 }
+/* 长分片角标：实况延迟偏高时点出根因（摄像机 GOP 过长 → HLS 分片变大） */
+.cell .cell-lag{
+  position:absolute;left:8px;right:8px;bottom:8px;z-index:4;
+  padding:3px 8px;border-radius:6px;
+  font-size:11px;line-height:1.5;text-align:center;
+  color:#ffd8a8;background:rgba(48,32,10,.82);
+  border:1px solid rgba(255,170,60,.35);
+  pointer-events:none;
+}
 @keyframes nvr-spin{to{transform:rotate(360deg)}}
 
 .cell .osd{z-index:3}

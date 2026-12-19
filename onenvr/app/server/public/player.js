@@ -42,6 +42,16 @@
       (sub ? '<span>' + sub + '</span>' : '') + '</div>';
   }
 
+  /** 长分片（目标时长 > 4s）角标：实况延迟高时直接点出根因是分片大小 */
+  function showLagHint(holder, td) {
+    var old = holder.querySelector('.cell-lag');
+    if (old) old.remove();
+    var d = document.createElement('div');
+    d.className = 'cell-lag';
+    d.textContent = '分片 ' + td + 's · 实况延迟约 ' + (td * 2) + 's+（摄像机 GOP 过长，查「智能编码」）';
+    holder.appendChild(d);
+  }
+
   // urlOverride：H.265 转码后的 HLS 地址（后端 /api/transcode/start 返回）
   function attach(holder, ch, stream, urlOverride) {
     var url = urlOverride || hlsUrl(ch, stream);
@@ -87,10 +97,16 @@
     video.setAttribute('muted', '');
     holder.appendChild(video);
 
+    // 实况延迟 = 分片时长 × (liveSyncDurationCount + 1) 左右：
+    // 分片 2s 时 liveSyncDurationCount=1 → 起步 ~4s（之前 2 → ~6s）；
+    // liveMaxLatencyDurationCount=3 把「漂到多远才追帧」的上限从 5 个分片压到 3 个，
+    // maxLiveSyncPlaybackRate=1.5 让 hls.js 在落后时 1.5 倍速追上来（而不是干等）。
+    // 分片本身由摄像机 GOP 决定：GOP 12s 时 3 个分片就是 36s，所以还有下面的长分片提示。
     var hls = new Hls({
       lowLatencyMode: true,
-      liveSyncDurationCount: 2,
-      liveMaxLatencyDurationCount: 5,
+      liveSyncDurationCount: 1,
+      liveMaxLatencyDurationCount: 3,
+      maxLiveSyncPlaybackRate: 1.5,
       maxBufferLength: 6,
       maxMaxBufferLength: 12,
       backBufferLength: 10,
@@ -107,6 +123,16 @@
     hls.on(Hls.Events.MANIFEST_PARSED, function () {
       var p = video.play();
       if (p && p.catch) p.catch(function () {});
+    });
+
+    // 长分片提示：MediaMTX 的 HLS 只能在关键帧处切片（hlsSegmentDuration 是下限），
+    // 摄像机 GOP 拉长（如 TP-Link「智能编码」= 12s）→ 分片跟着变 12s → 延迟被放大 3~5 倍。
+    // 这时不告诉用户的话，只看画面只会觉得「慢」，看不出是摄像机侧编码设置。
+    hls.on(Hls.Events.LEVEL_LOADED, function (evt, data) {
+      var td = data && data.details && data.details.targetduration;
+      if (!td || td <= 4 || entry.lagTd === td) return;
+      entry.lagTd = td;
+      showLagHint(holder, td);
     });
 
     hls.on(Hls.Events.FRAG_BUFFERED, function () {
@@ -141,6 +167,8 @@
   }
 
   function destroy(entry) {
+    var lag = entry.holder && entry.holder.querySelector ? entry.holder.querySelector('.cell-lag') : null;
+    if (lag) lag.remove();
     try { entry.hls.destroy(); } catch (e) {}
     try {
       entry.video.pause();
