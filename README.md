@@ -55,12 +55,14 @@ sudo appcenter-cli install-fpk OneNVR-2.1.19.fpk -v 1
 ## 构建
 
 ```bash
-bash build.sh          # 产物在 dist/onenvr.fpk
+bash build.sh          # 产物 dist/onenvr.fpk → 归档到 NVR_APK_ARCHIVE/OneNVR-<版本>.fpk
 ```
 
 `build.sh` 分六步：清垃圾 → 校准权限（**保留 `ffmpeg` / `mediamtx` 的可执行位**）→
 校验二进制与 `mediamtx.sha256` → 校验 `manifest` 必填键 → 校验 config JSON →
-跑 `test/selftest.js` → `fnpack build --nosign`（产物落在 cwd，脚本会挪进 `dist/`）。
+跑 `test/selftest.js` → `fnpack build --nosign`（产物落在 cwd，脚本会挪进 `dist/`）→
+**归档**（`dist/*.fpk` 移到 `NVR_APK_ARCHIVE`，本机默认 `/vol2/1000/Works/apkfpk`、
+命名 `OneNVR-<manifest 版本>.fpk`；设 `NVR_APK_ARCHIVE=0` 关闭，目录不可写则留在 `dist/`）。
 
 ### 运行时二进制不进仓库
 

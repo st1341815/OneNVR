@@ -75,3 +75,24 @@ FK=$(ls -t ./onenvr.fpk "$PKG"/*.fpk 2>/dev/null | head -1)
 [ -n "$FK" ] || { echo "构建失败：没有产出 .fpk" >&2; exit 1; }
 mkdir -p dist && mv "$FK" dist/
 echo "BUILD_OK  dist/$(basename "$FK")  ($(du -h "dist/$(basename "$FK")" | cut -f1))"
+
+# 归档：dist/*.fpk 移到 /vol2/1000/Works/apkfpk/OneNVR-<manifest版本>.fpk
+# （默认直接移走、不留在 dist/；目录不可写就保留在 dist/ 并提醒。
+#   NVR_APK_ARCHIVE=其他目录 可换目标，=0 关闭归档）
+ARCHIVE="${NVR_APK_ARCHIVE:-/vol2/1000/Works/apkfpk}"
+if [ "$ARCHIVE" != "0" ]; then
+    echo "[archive] 安装包归档 → $ARCHIVE"
+    if mkdir -p "$ARCHIVE" 2>/dev/null && [ -w "$ARCHIVE" ]; then
+        for f in dist/*.fpk; do
+            [ -f "$f" ] || continue
+            case "$(basename "$f")" in
+                OneNVR-*.fpk) dst="$ARCHIVE/$(basename "$f")" ;;
+                *)            dst="$ARCHIVE/OneNVR-$MAN_VER.fpk" ;;
+            esac
+            mv -f "$f" "$dst" && chmod 644 "$dst" && \
+                echo "   ok  $dst  ($(du -h "$dst" | cut -f1) · sha256 $(sha256sum "$dst" | cut -c1-16)…)"
+        done
+    else
+        echo "   ⚠ 归档目录不可写：$ARCHIVE（安装包留在 dist/）" >&2
+    fi
+fi
