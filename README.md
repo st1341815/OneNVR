@@ -5,7 +5,7 @@
 自研 NVR 内核（Node.js ≥ 22.5，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR-RecordAlert（erm）」迁入的录像监控能力（断流巡检 / 每日日报 / 源端巡检 / 多渠道推送 / 配置备份）。
 
-- 应用名：`onenvr`　版本：`2.1.14`
+- 应用名：`onenvr`　版本：`2.1.24`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
 - 后端：`onenvr/app/server/src`（纯 Node，无 `npm install`）
 - 前端：`onenvr/app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`onenvr/app/server/media/{ffmpeg,mediamtx}`（**不进仓库**，见下）

@@ -2,6 +2,24 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.24 — 应用中心元数据：开发者改 uncle13，开发者链接指向 GitHub 项目
+
+`onenvr/manifest` 纯元数据改动，应用代码/数据库/自检零变化（自检 43 项仍全绿）：
+
+```
+maintainer            = uncle13
+maintainer_url        = https://github.com/st1341815/OneNVR
+distributor           = uncle13
+distributor_url       = https://github.com/st1341815/OneNVR
+```
+
+- 原 `maintainer` / `distributor` = 「拉丁谈投影」，且没有 `*_url` 字段 —— 飞牛应用中心里
+  开发者名旁边没有可点的链接。现在两处都改成 `uncle13`，`maintainer_url` / `distributor_url`
+  指向 GitHub 项目地址（字段名按飞牛 `/var/apps/*/manifest` 里其它三方应用的写法）。
+- 已装 2.1.23 的机子：`/var/apps/onenvr/manifest` 里存的还是旧开发者与无链接，需要装这版
+  才能看到新元数据（同版本号重打包应用中心不认升级，故按版本 bumped → 2.1.24）。
+- 顺带把 GitHub 仓库 About 的 Website 从 releases 页改成项目主页地址。
+
 ## 2.1.23 — 事件时段改「常开预录」（方案 B）：事件录像不再丢开头那 0~2 秒
 
 **现场**：2.1.20 之后事件录像仍然丢画面头：2.1.19 前是 0~12 秒，关掉智能编码把 GOP 压到 2 s 后
