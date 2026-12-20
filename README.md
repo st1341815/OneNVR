@@ -5,7 +5,7 @@
 自研 NVR 内核（Node.js ≥ 22.5，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR-RecordAlert（erm）」迁入的录像监控能力（断流巡检 / 每日日报 / 源端巡检 / 多渠道推送 / 配置备份）。
 
-- 应用名：`onenvr`　版本：`2.1.27`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
+- 应用名：`onenvr`　版本：`2.1.28`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
 - 后端：`onenvr/app/server/src`（纯 Node，无 `npm install`）
 - 前端：`onenvr/app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`onenvr/app/server/media/{ffmpeg,mediamtx}`（**不进仓库**，见下）
@@ -49,6 +49,13 @@ sudo appcenter-cli install-fpk OneNVR-2.1.19.fpk -v 1
 ```
 
 安装后打开 `http://<NAS 地址>:8080`（默认端口 8080，HTTPS 8443、RTSP 8554）。
+
+> **实况延迟**：2.1.28 起实况优先走 **WebRTC（WHEP）**，延迟 0.3~1 秒（原来是 HLS 的 3~5 秒）。
+> 握手走 8080 的 `/webrtc/*` 反代，媒体走 **UDP 8189** 直连 —— 这个端口要在 NAS 防火墙上放行，
+> 且浏览器必须在**同一局域网**内（跨公网/域名访问会自动回退 HLS）。
+> 浏览器解不了该路编码（如 Firefox / 旧版 Chrome 收 H.265）或 ICE 连不上时，前端也会自动回退 HLS。
+> 想强制对比：地址栏加 `?rtc=0` 只用 HLS、`?rtc=1` 强试 WebRTC；要整体关掉 WebRTC 设环境变量 `NVR_WEBRTC=0`
+> （或 `nvr.conf` 里 `webrtc=false`），UDP 端口就不用开了。
 
 > `onenvr` 与旧 `wangluonvr` 共用 8080 端口，同机同时装两个需先停用旧的。
 
@@ -102,7 +109,7 @@ onenvr/                  ← fnpack 打包源目录
     db.js                迁移 + SQLite（node:sqlite）
     scheduler.js         录像计划、索引、保留策略
     net/                 网段发现、ONVIF、RTSP 探测、IP 跟随
-    media/               MediaMTX 控制、RTSP 代理、转码、HLS 代理、录像索引、motion
+    media/               MediaMTX 控制、RTSP 代理、转码、HLS 代理、WebRTC(WHEP) 代理、录像索引、motion
     api/                 auth / channels / live / playback / transcode / events /
                          record-status / monitor / system
     sys/                 monitor（巡检 + 日报）/ stats / notify / upstream /

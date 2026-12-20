@@ -2,8 +2,10 @@
 
 /**
  * 实况：给前端签发播放地址，并汇总通道在线状态。
- * 播放协议选 HLS（低延迟），因为它可以干净地走单端口反代；
- * WebRTC 需要额外 UDP 端口，飞牛上对外暴露不友好。
+ * 2.1.28 起两条路并存：
+ *   - WebRTC(WHEP)：延迟 0.3~1 秒，握手走 8080 的 /webrtc/* 反代，媒体走 UDP 8189；
+ *   - HLS：兜底。浏览器解不了该路编码（H.265 需要 Chrome 136+ 且带硬件解码）、
+ *     或 ICE 连不上（跨网段/端口被封）时前端自动退回来。
  */
 
 const db = require('../db');
@@ -36,14 +38,18 @@ function routes(app, deps) {
     return {
       ok: true,
       channel: { id: ch.id, idx: ch.idx, name: ch.name },
+      // 实况优先走 WebRTC（WHEP，延迟 0.3~1 秒），浏览器解不了/连不上由前端自动回退 HLS
+      webrtc: cfg.mediamtx.webrtc !== false,
       main: {
         path: main,
         hls: '/hls/' + main + '/index.m3u8',
+        webrtc: '/webrtc/' + main + '/whep',
         available: !!ch.main_url,
       },
       sub: ch.sub_url ? {
         path: sub,
         hls: '/hls/' + sub + '/index.m3u8',
+        webrtc: '/webrtc/' + sub + '/whep',
         available: true,
       } : null,
       status: {
@@ -69,7 +75,11 @@ function routes(app, deps) {
       db.get().all('SELECT id,idx,name,enabled FROM channels ORDER BY idx'));
     return {
       ok: true,
-      engine: { running: mt.isRunning(), available: mt.exists(cfg) },
+      engine: {
+        running: mt.isRunning(), available: mt.exists(cfg),
+        // 服务端关掉 WebRTC（NVR_WEBRTC=0）时前端直接走 HLS，别白等 4 秒超时
+        webrtc: cfg.mediamtx.webrtc !== false,
+      },
       items: rows.map((r) => {
         const main = mt.pathName(r, 'main');
         const st = states.map[main] || {};

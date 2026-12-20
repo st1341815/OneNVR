@@ -36,6 +36,7 @@ const motion = require('./media/motion');
 const alerts = require('./sys/alerts');
 const offload = require('./sys/offload');
 const hlsProxy = require('./media/hls-proxy');
+const webrtcProxy = require('./media/webrtc-proxy');
 const scheduler = require('./scheduler');
 const ipFollow = require('./net/ip-follow');
 const { createMeter } = require('./util/bps');
@@ -244,6 +245,18 @@ async function main() {
       return;
     }
 
+    // 实况 WebRTC(WHEP) 反代：握手是 HTTP，媒体走 UDP 直连（端口见 mediamtx.yml）。
+    // 同样要 touch：一次 WHEP 握手只算「有人在看」一次，长会话的保活靠 poll 里
+    // 认引擎的 webRTCSession reader（见 poll()），这里先把按需拉流立刻拉起来。
+    if (url.startsWith('/webrtc/')) {
+      const m = /^\/webrtc\/([^/?]+)/.exec(url);
+      if (m) {
+        try { rtspProxy.touch(decodeURIComponent(m[1])); } catch (_) {}
+      }
+      webrtcProxy.proxy(cfg, req, res);
+      return;
+    }
+
     if (url.startsWith('/api/')) {
       app.handle(req, res);
       return;
@@ -422,6 +435,13 @@ async function main() {
     const sampledAt = Date.now();
     for (const p of list) {
       const bytes = p.bytesReceived || 0;
+      // WebRTC 会话的保活：WHEP 握手只有一次请求，之后浏览器只发 UDP 媒体包，
+      // 不会像 HLS 那样每秒来拉分片，所以「有人看」这件事只能从引擎的 reader 上看。
+      // 这里每轮 poll（3 秒）看到 webRTCSession 就续一次空闲计时，否则按需拉流的
+      // ffmpeg 会在 20 秒后被当成「没人看」掐掉，画面直接黑。
+      if (Array.isArray(p.readers) && p.readers.some((r) => r && /webrtc/i.test(String(r.type || '')))) {
+        try { rtspProxy.touch(p.name); } catch (_) {}
+      }
       map[p.name] = {
         ready: !!p.ready,
         readers: Array.isArray(p.readers) ? p.readers.length : 0,

@@ -126,7 +126,16 @@ function buildConfig(cfg, channels) {
   lines.push('hlsSegmentDuration: 1s');
   lines.push('hlsSegmentCount: 7');
   lines.push('hlsAlwaysRemux: no');
-  lines.push('webrtc: no');
+  // WebRTC（WHEP）：低延迟实况。HTTP 握手端口只绑本机，由本服务 /webrtc/* 反代，
+  // 对外仍然只有 8080；但 ICE 必须用 UDP，得监听 0.0.0.0，否则浏览器收不到媒体包。
+  // 关掉：NVR_WEBRTC=0（配置里 webrtc: false），前端会自动退回 HLS。
+  lines.push('webrtc: ' + (cfg.mediamtx.webrtc === false ? 'no' : 'yes'));
+  if (cfg.mediamtx.webrtc !== false) {
+    lines.push('webrtcAddress: 127.0.0.1:' + cfg.mediamtx.webrtcPort);
+    lines.push('webrtcLocalUDPAddress: :' + (cfg.mediamtx.webrtcUdpPort || 8189));
+    // 候选地址取自本机网卡（NAS 的局域网 IP），同一局域网内的浏览器才能直连
+    lines.push('webrtcIPsFromInterfaces: yes');
+  }
   lines.push('srt: no');
   lines.push('moq: no');
   lines.push('');

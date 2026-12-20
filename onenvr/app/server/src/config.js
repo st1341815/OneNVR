@@ -115,6 +115,12 @@ function build() {
       apiPass: mt.apiPass || 'nvr',
       rtspPort: num(env.NVR_RTSP_PORT ?? env.NVR_MEDIAMTX_RTSP_PORT, num(mt.rtspPort, 8554)),
       webrtcPort: num(env.NVR_MEDIAMTX_WEBRTC_PORT, num(mt.webrtcPort, 8889)),
+      // WebRTC 实况（WHEP）：默认开。浏览器解不了 / 连不上会自动回退 HLS，
+      // 想整体关掉（例如 UDP 端口不方便开）用 NVR_WEBRTC=0 或 nvr.conf 里 webrtc=false。
+      webrtc: bool(env.NVR_WEBRTC, bool(mt.webrtc, true)),
+      // ICE 的 UDP 端口必须监听 0.0.0.0：浏览器要直连它收媒体包，
+      // 只绑 127.0.0.1 的话 ICE 永远连不上（这个端口只走 UDP，不占 TCP）。
+      webrtcUdpPort: num(env.NVR_WEBRTC_UDP_PORT, num(mt.webrtcUdpPort, 8189)),
       hlsPort: num(env.NVR_HLS_PORT ?? env.NVR_MEDIAMTX_HLS_PORT, num(mt.hlsPort, 8888)),
       // 转码器把 H.264 结果用 RTMP 推回引擎，只绑 127.0.0.1，不对外暴露
       rtmpPort: num(env.NVR_RTMP_PORT ?? env.NVR_MEDIAMTX_RTMP_PORT, num(mt.rtmpPort, 1935)),

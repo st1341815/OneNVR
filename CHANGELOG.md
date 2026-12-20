@@ -2,6 +2,32 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.28 — 实况改走 WebRTC（WHEP）：延迟 3~5 秒 → 0.3~1 秒，HLS 保留兜底
+
+**现场（2026-12-20）**：云台「按了没反应」的根因是实况延迟 3~5 秒（分片 2s × 缓冲 1~2 个 + 切片延迟）。
+实测各环节耗时后，唯一能把延迟砍到 1 秒内的手段是让实况不再走 HLS，而是走 MediaMTX 自带的 WebRTC。
+（MediaMTX 一直支持，之前是 `webrtc: no` 关着的。）
+
+| 层 | 改动 |
+|---|---|
+| `src/config.js` | 新增 `mediamtx.webrtc`（默认 **true**，`NVR_WEBRTC=0` 或 `nvr.conf` 里 `webrtc=false` 关掉）、`mediamtx.webrtcUdpPort`（默认 **8189**，`NVR_WEBRTC_UDP_PORT`） |
+| `src/media/mediamtx.js` | `webrtc: yes` + `webrtcAddress: 127.0.0.1:8889`（握手只绑本机，由 8080 反代）+ `webrtcLocalUDPAddress: :8189`（**ICE 必须监听 0.0.0.0**，绑 127.0.0.1 浏览器永远收不到媒体包）+ `webrtcIPsFromInterfaces: yes`（候选地址取 NAS 网卡 IP）。关掉时三行都不写 |
+| `src/media/webrtc-proxy.js`（新） | `/webrtc/*` → MediaMTX 8889 的 HTTP 反代。三件事：SDP 原文转发；响应 `Location: /<path>/whep/<id>` 补回 `/webrtc` 前缀（否则浏览器关会话的 DELETE 会 404，会话泄漏）；引擎的 JSON 错误原样透传，前端据此回退。引擎没起来给 **502 + JSON** |
+| `src/index.js` | `/webrtc/*` 路由（和 `/hls/*` 一样先 `rtspProxy.touch()` 按需拉流）；**poll 里认 `webRTCSession` reader 续空闲计时** —— WHEP 握手只有一次请求，之后浏览器只发 UDP，不认 reader 的话按需拉流的 ffmpeg 会在 20 秒后被当「没人看」掐掉，画面直接黑 |
+| `src/api/live.js` | `/api/live/:id/url` 下发 `webrtc` 与 `/webrtc/<path>/whep`；`/api/live/status` 的 `engine.webrtc` 让前端知道服务端有没有开 |
+| `public/player.js` | 新增 WHEP 客户端：`RTCRtpReceiver.getCapabilities` 先探编码能力（H.265 只有 Chrome 136+ / Safari 18+ 且带硬解）、只在局域网 host 下试（候选是局域网 IP，外网域名白等 4 秒超时）、**任何一步失败/超时 4 秒/ICE failed 都自动回退 HLS**、销毁时 `DELETE` 掉引擎侧会话。调试开关：`?rtc=0` 强制 HLS、`?rtc=1` 外网也强试 |
+| `public/app.js` | `applyLiveStatus` 收到 `engine.webrtc === false` 就置 `window.NVR_WEBRTC = false`，前端直接走 HLS |
+| `public/app-shell.css` | 实况格右上角小角标「WebRTC」（走 HLS 时没有），排障/对比延迟一眼可见；`player.stats()` 也多了 `mode` 字段 |
+
+**为什么不是全量 WebRTC**：H.265 在 WebRTC 里只有 Chrome 136+ / Safari 18+ 且带硬件 HEVC 解码才出现在 SDP 里，
+Firefox / Edge / 旧版 Chrome / 没硬解的机器一律拿不到 —— 这些机器自动留在 HLS 路，功能不减。
+
+**新增自检 3 条（44 → 47）**：mediamtx 的 WebRTC 三行（开关两态）；webrtc-proxy 的假引擎端到端
+（SDP 原文转发 + Location 补前缀 + DELETE 路径 + 400 透传 + 引擎挂了 502）；player.js 静态断言
+（能力探测、`/webrtc/<path>/whep`、回退 HLS、DELETE 关会话、`NVR_WEBRTC === false`、握手超时兜底）。
+
+**端口**：对外仍只有 **TCP 8080**；新增 **UDP 8189** 仅供浏览器直连收媒体包（不占 TCP）。路由器/防火墙若拦 UDP，前端会自动退回 HLS，不会黑屏。
+
 ## 2.1.27 — 云台面板整体放大一倍（按键 30px → 60px），尺寸改由 `--ptz-key` 单变量驱动
 
 **现场（2026-12-20）**：2.1.26 装上后反馈「面板比较小」。**同版本号应用中心不认升级**，所以 bump 到 2.1.27。

@@ -231,6 +231,15 @@
   pointer-events:none;
 }
 @keyframes nvr-spin{to{transform:rotate(360deg)}}
+/* WebRTC 角标：右上角，一眼看出这一格走的是 WebRTC 还是 HLS（排障/对比延迟用） */
+.cell .cell-rtc{
+  position:absolute;right:8px;top:8px;z-index:4;
+  padding:1px 7px;border-radius:6px;
+  font-size:10px;line-height:1.6;letter-spacing:.3px;
+  color:#bfe6c8;background:rgba(10,38,20,.72);
+  border:1px solid rgba(90,200,120,.35);
+  pointer-events:none;
+}
 
 .cell .osd{z-index:3}
 

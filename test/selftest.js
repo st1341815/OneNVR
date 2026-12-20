@@ -1132,6 +1132,107 @@ test('mediamtx: 路径重建时 record 听调度器的（motion 模式不能自�
     'desired 没人回答时一律 no');
 });
 
+/* ------------------------------------------------- 2.1.28 实况 WebRTC(WHEP) */
+
+test('mediamtx: WebRTC 配置（握手绑 127.0.0.1 + ICE 必须 0.0.0.0，可整体关掉）', () => {
+  const mt = require('../onenvr/app/server/src/media/mediamtx');
+  const ch = {
+    idx: 1, enabled: 1, main_url: 'rtsp://a/1', sub_url: '', record_mode: 'off', retention_days: 7,
+  };
+  const base = {
+    videoDir: '/tmp/v', dataDir: '/tmp', logDir: '/tmp',
+    record: { segmentMinutes: 1, defaultRetentionDays: 30 },
+    rtspProxy: false,
+  };
+  const on = mt.buildConfig(Object.assign({}, base, {
+    mediamtx: { rtspPort: 8554, rtmpPort: 1935, apiPort: 9997, hlsPort: 8888, webrtcPort: 8889, webrtcUdpPort: 8189, webrtc: true },
+  }), [ch]);
+  assert.ok(on.includes('\nwebrtc: yes'));
+  assert.ok(on.includes('webrtcAddress: 127.0.0.1:8889'), '握手端口只绑本机，由 /webrtc/* 反代，对外仍然只有 8080');
+  assert.ok(on.includes('webrtcLocalUDPAddress: :8189'), 'ICE 的 UDP 必须监听 0.0.0.0，绑 127.0.0.1 浏览器永远收不到媒体');
+  assert.ok(on.includes('webrtcIPsFromInterfaces: yes'), '候选地址要取网卡 IP，否则局域网浏览器直连不上');
+
+  // 关掉（NVR_WEBRTC=0）时一行都不能留，回到老行为
+  const off = mt.buildConfig(Object.assign({}, base, {
+    mediamtx: { rtspPort: 8554, rtmpPort: 1935, apiPort: 9997, hlsPort: 8888, webrtcPort: 8889, webrtcUdpPort: 8189, webrtc: false },
+  }), [ch]);
+  assert.ok(off.includes('\nwebrtc: no'));
+  assert.ok(!/webrtcAddress|webrtcLocalUDPAddress|webrtcIPsFromInterfaces/.test(off));
+});
+
+test('webrtc-proxy: SDP 原样转发 + Location 补 /webrtc 前缀 + 引擎挂了给 502', async () => {
+  const wp = require('../onenvr/app/server/src/media/webrtc-proxy');
+
+  // 假的 MediaMTX：记下收到的请求，WHEP 建会话时回 201 + 相对 Location
+  const seen = [];
+  const engine = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, ctype: req.headers['content-type'], host: req.headers.host, body });
+      if (req.method === 'POST') {
+        res.writeHead(201, { 'Content-Type': 'application/sdp', Location: '/ch01_sub/whep/abc123' });
+        res.end('v=0\r\nanswer');
+      } else if (req.method === 'DELETE') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      } else {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end('{"error":"codecs not supported by client"}');
+      }
+    });
+  });
+  await new Promise((r) => engine.listen(0, '127.0.0.1', r));
+  const cfg = { mediamtx: { webrtcPort: engine.address().port } };
+
+  // 本服务的 /webrtc 入口
+  const front = http.createServer((req, res) => wp.proxy(cfg, req, res));
+  await new Promise((r) => front.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + front.address().port;
+
+  const post = await fetch(base + '/webrtc/ch01_sub/whep', {
+    method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: 'v=0\r\noffer',
+  });
+  assert.strictEqual(post.status, 201);
+  assert.strictEqual(await post.text(), 'v=0\r\nanswer');
+  assert.strictEqual(post.headers.get('location'), '/webrtc/ch01_sub/whep/abc123',
+    'Location 不补前缀 → 浏览器关会话的 DELETE 会打到 /ch01_sub/... 上 404，会话泄漏');
+  assert.strictEqual(seen[0].url, '/ch01_sub/whep', '前缀要去掉再转给引擎');
+  assert.strictEqual(seen[0].ctype, 'application/sdp');
+  assert.strictEqual(seen[0].body, 'v=0\r\noffer', 'SDP 必须原样转发（不能被解析/重排）');
+
+  const del = await fetch(base + '/webrtc/ch01_sub/whep/abc123', { method: 'DELETE' });
+  assert.strictEqual(del.status, 200);
+  assert.strictEqual(seen[1].url, '/ch01_sub/whep/abc123');
+
+  // 浏览器解不了编码：引擎的 JSON 错误要原样透传，前端据此回退 HLS
+  const bad = await fetch(base + '/webrtc/ch01_sub/whep');
+  assert.strictEqual(bad.status, 400);
+  assert.ok((await bad.text()).includes('codecs not supported'));
+
+  await new Promise((r) => front.close(r));
+  await new Promise((r) => engine.close(r));
+
+  // 引擎没起来：502 + JSON，前端看到非 2xx 立刻回退，不会干等
+  const dead = http.createServer((req, res) => wp.proxy(cfg, req, res));
+  await new Promise((r) => dead.listen(0, '127.0.0.1', r));
+  const r502 = await fetch('http://127.0.0.1:' + dead.address().port + '/webrtc/ch01/whep', { method: 'POST', body: 'x' });
+  assert.strictEqual(r502.status, 502);
+  assert.ok((await r502.json()).error);
+  await new Promise((r) => dead.close(r));
+});
+
+test('player.js: WHEP 客户端要点在位（能力探测 / 局域网才试 / 失败回退 HLS / 关会话）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../onenvr/app/server/public/player.js'), 'utf8');
+  assert.ok(/RTCRtpReceiver\.getCapabilities/.test(src), '要先问浏览器能不能解这路编码（H.265 只有 Chrome136+/Safari18+ 且带硬解）');
+  assert.ok(/webrtc\/' \+ name \+ '\/whep'/.test(src), 'WHEP 地址走 /webrtc/<path>/whep（服务端反代）');
+  assert.ok(/rtcFallback\(entry/.test(src) && /startHls\(entry/.test(src), '失败必须回退 HLS，不能只报错');
+  assert.ok(/method: 'DELETE'/.test(src), '关播放要 DELETE 掉引擎侧会话，否则 reader 泄漏');
+  assert.ok(/function rtcHostOk/.test(src) && /192\\\.168/.test(src), '外网域名访问不试 WebRTC（候选是局域网 IP，白等超时）');
+  assert.ok(/window\.NVR_WEBRTC === false/.test(src), '服务端关掉 WebRTC 时前端直接走 HLS');
+  assert.ok(/entry\.rtcTimer = setTimeout\(function \(\) \{ rtcFallback/.test(src), '握手要有超时兜底');
+});
+
 /* ---------------------------------------------------------------- 日志 */
 
 test('logs: 倒序（最新在最上）+ 方括号时间戳按记录块切分', () => {

@@ -684,6 +684,9 @@
     // live/status 会把所有通道报成离线 —— 这是几秒的瞬态。冻结前端状态等引擎恢复，
     // 别把本来好好的通道闪成「离线」；顶栏徽标此时会如实显示「流媒体未启动」。
     var engineDown = !!(r && r.engine && r.engine.running === false);
+    // 服务端没开 WebRTC（NVR_WEBRTC=0 / nvr.conf webrtc=false）就别让前端去试，
+    // 否则每格都要等 4 秒超时才回退 HLS
+    if (r && r.engine && r.engine.webrtc === false) window.NVR_WEBRTC = false;
     ((r && r.items) || []).forEach(function (it) {
       if (engineDown) return;
       for (var i = 0; i < CHANNELS.length; i++) {
