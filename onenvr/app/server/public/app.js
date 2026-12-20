@@ -294,6 +294,8 @@
 
   /* ==================== 页签 ==================== */
   function switchPage(name) {
+    // 离开实况页：把云台面板收起来（面板挂在实况舞台里，顺手补一条 stop 更稳）
+    if (name !== 'live' && typeof togglePtzPanel === 'function') togglePtzPanel(false);
     state.page = name;
     $$('#tabs .tab').forEach(function (b) {
       b.classList.toggle('active', b.dataset.page === name);
@@ -356,6 +358,7 @@
         revealInRow(it);
         var id = parseInt(it.dataset.id, 10);
         state.focusId = id;
+        ptzSyncTarget();               // 云台面板开着时，换通道要重新确认可用性
         onClick(id);
       });
       // 行内开关：直接开 / 关这一路预览，不依赖画面右上角的 X
@@ -513,6 +516,7 @@
       });
       // 声音跟着选中的画面走：开着声音时点哪一路，声音就换到哪一路
       if (window.NVRPlayer && NVRPlayer.soundOn()) NVRPlayer.setSound(true, id);
+      ptzSyncTarget();                 // 云台面板跟着选中画面走
     });
     cell.addEventListener('dblclick', function () {
       state.focusId = id;
@@ -789,180 +793,114 @@
   }
 
   /* ==================== 云台（PTZ） ==================== */
-  function openPtzModal() {
+  // 面板（#ptzPanel）浮在实况画面右下角：半透明、不压暗视频；由工具栏「云台」开关。
+  // 作用对象 = 当前选中的画面（state.focusId）—— 点哪一路，面板就控哪一路。
+  // 只保留方向 8 键 + 停止 + 变焦（预置位 / 速度滑条 / 说明文字已按需求移除）。
+  var PTZ_SPEED = 0.6;        // 固定速度（原速度滑条的默认值）
+  var ptzBound = false;       // 面板是常驻 DOM，事件只绑一次
+  var ptzChId = 0;            // 当前已确认过可用性的通道 id
+  var ptzStopTimer = null;    // 松手后稍等一下再停：快速点一下也能挪一小步
+  var ptzSafety = null;       // 兜底：收不到 pointerup（切窗口 / 拔鼠标）时 8 秒自动停
+
+  function ptzPanel() { return $('#ptzPanel'); }
+
+  /** 面板作用的那一路；没选中就提示一句，不静默发指令 */
+  function ptzChannel(quiet) {
     var ch = chById(state.focusId);
-    if (!ch) { toast('请先在左侧选择一个通道'); return; }
+    if (!ch && !quiet) toast('请先选中一路画面');
+    return ch || null;
+  }
 
-    var body = '<div class="ptz-wrap">' +
-      '<div class="ptz-pad" id="ptzPad">' +
-      '<button data-dir="upleft" title="左上">&#8601;</button>' +
-      '<button data-dir="up" title="上">&#8593;</button>' +
-      '<button data-dir="upright" title="右上">&#8600;</button>' +
-      '<button data-dir="left" title="左">&#8592;</button>' +
-      '<button class="ptz-center" data-dir="stop" title="停止">停止</button>' +
-      '<button data-dir="right" title="右">&#8594;</button>' +
-      '<button data-dir="downleft" title="左下">&#8602;</button>' +
-      '<button data-dir="down" title="下">&#8595;</button>' +
-      '<button data-dir="downright" title="右下">&#8603;</button>' +
-      '</div>' +
-      '<div class="ptz-side">' +
-      '<div class="ptz-zoom">' +
-      '<button data-dir="zoomin">放大 +</button>' +
-      '<button data-dir="zoomout">缩小 −</button>' +
-      '</div>' +
-      '<div class="ptz-row"><span>速度</span><input type="range" id="ptzSpeed" min="10" max="100" value="60">' +
-      '<b id="ptzSpeedVal" style="width:44px;text-align:right">60%</b></div>' +
-      '<div class="ptz-row ptz-row-presets"><span style="flex:none">预置位' +
-      '<b class="ptz-count" id="ptzCount"></b></span>' +
-      '<div class="ptz-presets" id="ptzPresets">读取中…</div>' +
-      '<button class="ptz-savebtn" id="ptzSaveBtn" title="把当前镜头角度存到某个预置位">存点</button>' +
-      '</div>' +
-      '<div class="ptz-tip">按住方向键移动，松开即停。云台走 ONVIF 协议，' +
-      '若提示不支持，请确认该通道是用 ONVIF 添加的、且在通道编辑里填了正确的 ONVIF 端口与账号密码。</div>' +
-      '<div class="ptz-err" id="ptzErr"></div>' +
-      '</div></div>';
+  function ptzSetEnabled(on) {
+    $$('#ptzPanel [data-dir]').forEach(function (b) { b.disabled = !on; });
+  }
 
-    openModal('云台控制 · ' + esc(ch.name), body, '<button class="tb-btn" data-close>关闭</button>');
-
-    var pad = $('#ptzPad');
-    var errEl = $('#ptzErr');
-    var speedEl = $('#ptzSpeed');
-    var stopTimer = null;
-    var unusable = false;
-    var saveMode = false;   // 「存点」模式：这时点预置位槽位是保存当前位置，不是跳转
-
-    speedEl.addEventListener('input', function () {
-      $('#ptzSpeedVal').textContent = this.value + '%';
+  function ptzSend(ch, act) {
+    if (!ch) return Promise.resolve(null);
+    return NVR.api('POST', '/api/channels/' + ch.id + '/ptz', {
+      action: act, speed: PTZ_SPEED,
+    }).catch(function (e) {
+      toast('云台指令未执行：' + (e.message || '未知错误'));
+      return null;
     });
+  }
 
-    function setSaveMode(on) {
-      saveMode = !!on;
-      var b = $('#ptzSaveBtn');
-      if (b) {
-        b.classList.toggle('on', saveMode);
-        b.textContent = saveMode ? '取消' : '存点';
+  function ptzStop(ch) {
+    clearTimeout(ptzStopTimer);
+    clearTimeout(ptzSafety);
+    return ptzSend(ch || ptzChannel(true), 'stop');
+  }
+
+  /** 选中的画面换了（或刚打开面板）→ 重新确认这一路云台能不能用 */
+  function ptzSyncTarget() {
+    var p = ptzPanel();
+    if (!p || p.hidden) return;
+    var ch = ptzChannel(true);
+    if (!ch) { ptzSetEnabled(false); return; }
+    if (ch.id === ptzChId) return;
+    ptzChId = ch.id;
+    ptzSetEnabled(true);
+    NVR.api('GET', '/api/channels/' + ch.id + '/ptz').then(function (r) {
+      if (ptzChId !== ch.id) return;          // 期间又换了通道，丢掉这次结果
+      if (!r || !r.available) {
+        ptzSetEnabled(false);
+        toast('该通道云台不可用：' + ((r && r.reason) || '设备不支持或未配置 ONVIF'));
       }
-      var box = $('#ptzPresets');
-      if (box) box.classList.toggle('saving', saveMode);
-      errEl.textContent = saveMode ? '存点模式：点一个槽位，把镜头当前角度存进去' : '';
-    }
+    }).catch(function (e) {
+      if (ptzChId !== ch.id) return;
+      ptzSetEnabled(false);
+      toast('读取云台能力失败：' + (e.message || '未知错误'));
+    });
+  }
 
-    function send(act) {
-      if (unusable) return;
-      return NVR.api('POST', '/api/channels/' + ch.id + '/ptz', {
-        action: act,
-        speed: parseInt(speedEl.value, 10) / 100,
-      }).catch(function (e) {
-        errEl.textContent = e.message || '云台指令未执行';
-      });
-    }
-
-    function stopNow() {
-      clearTimeout(stopTimer);
-      clearTimeout(safety);
-      send('stop');
-    }
-
-    // 兜底：万一收不到 pointerup（切窗口、拔鼠标），8 秒后自动停，别让云台一直转
-    var safety = null;
-
-    $$('#ptzPad [data-dir], .ptz-zoom [data-dir]').forEach(function (b) {
+  /** 按住走、松开停（手感与旧弹窗一致）；出错一律走 toast，面板里不放文字 */
+  function bindPtzPanel() {
+    if (ptzBound) return;
+    ptzBound = true;
+    $$('#ptzPanel [data-dir]').forEach(function (b) {
       var dir = b.dataset.dir;
       if (dir === 'stop') {
-        b.addEventListener('click', stopNow);
+        b.addEventListener('click', function () { ptzStop(); });
         return;
       }
       b.addEventListener('pointerdown', function (e) {
         e.preventDefault();
-        errEl.textContent = '';
-        send(dir);
-        clearTimeout(safety);
-        safety = setTimeout(stopNow, 8000);
+        var ch = ptzChannel();
+        if (!ch) return;
+        ptzSend(ch, dir);
+        clearTimeout(ptzSafety);
+        ptzSafety = setTimeout(function () { ptzStop(ch); }, 8000);
       });
-      // 松开后稍等一下再停：快速点一下也能挪一小步，长按则连续移动
-      var end = function () { clearTimeout(stopTimer); stopTimer = setTimeout(stopNow, 130); };
+      var end = function () {
+        clearTimeout(ptzStopTimer);
+        ptzStopTimer = setTimeout(function () { ptzStop(); }, 130);
+      };
       b.addEventListener('pointerup', end);
       b.addEventListener('pointerleave', end);
       b.addEventListener('pointercancel', end);
     });
+  }
 
-    // 关闭弹窗时若还按着方向键，必须补一条 stop，否则云台会一直转
-    $('#modalClose').addEventListener('click', stopNow, { once: true });
-
-    function renderPresets(list) {
-      var box = $('#ptzPresets');
-      if (!box) return;
-      var arr = list || [];
-      // 归位放最前，固定不动；设备返回的槽位跟在后面
-      var html = '<button data-preset="home" class="ptz-home" title="回到设备默认位置">归位</button>';
-      html += arr.map(function (p) {
-        var t = String(p.token);
-        var name = String(p.name || '');
-        // 名称缺失或等于序号 → 设备上没配置过的槽位，弱化显示，
-        // 否则一屏全是没有意义的数字（这批相机一次返回 127 个）
-        var auto = !name || name === t;
-        return '<button data-preset="' + esc(t) + '"' + (auto ? ' class="auto"' : '') +
-          ' title="预置位 ' + esc(t) + (auto ? '（设备未命名）' : '：' + esc(name)) + '">' +
-          esc(auto ? t : name) + '</button>';
-      }).join('');
-      box.innerHTML = html;
-      var cnt = $('#ptzCount');
-      if (cnt) cnt.textContent = arr.length ? '共 ' + arr.length + ' 个' : '无';
-      $$('button', box).forEach(function (b) {
-        b.addEventListener('click', function () {
-          var v = b.dataset.preset;
-          errEl.textContent = '';
-
-          // 存点模式：把镜头当前角度写进这个槽位（后端一直支持 setpreset，之前前端没接）
-          if (saveMode && v !== 'home') {
-            var nm = '';
-            try {
-              nm = window.prompt('把当前镜头角度存到预置位 ' + v + '，给它起个名字：', '预置位 ' + v) || '';
-            } catch (_) { nm = ''; }
-            if (!nm) { setSaveMode(false); return; }
-            NVR.api('POST', '/api/channels/' + ch.id + '/ptz', {
-              action: 'setpreset', preset: v, name: nm,
-            }).then(function () {
-              setSaveMode(false);
-              errEl.textContent = '已保存：预置位 ' + v + ' · ' + nm;
-              return NVR.api('GET', '/api/channels/' + ch.id + '/ptz');
-            }).then(function (r2) {
-              if (r2 && r2.available) renderPresets(r2.presets || []);
-            }).catch(function (e) { errEl.textContent = e.message || '保存预置位失败'; });
-            return;
-          }
-
-          NVR.api('POST', '/api/channels/' + ch.id + '/ptz', {
-            action: v === 'home' ? 'home' : 'preset',
-            preset: v,
-            speed: parseInt(speedEl.value, 10) / 100,
-          }).catch(function (e) { errEl.textContent = e.message || '切换预置位失败'; });
-        });
-      });
+  /** 工具栏「云台」：开 / 关面板。关掉时若还按着方向键，补一条 stop，别让云台一直转 */
+  function togglePtzPanel(force) {
+    var p = ptzPanel();
+    if (!p) return;
+    var show = force === undefined ? p.hidden : !!force;
+    var btn = $('#btnPtz');
+    if (!show) {
+      if (p.hidden) return;        // 本来就没开：不补发 stop，别每次切页都去骚扰设备
+      p.hidden = true;
+      if (btn) btn.classList.remove('active');
+      ptzChId = 0;
+      ptzStop();
+      return;
     }
-
-    var saveBtnEl = $('#ptzSaveBtn');
-    if (saveBtnEl) saveBtnEl.addEventListener('click', function () { setSaveMode(!saveMode); });
-
-    renderPresets([]);
-    $('#ptzPresets').textContent = '读取中…';
-    NVR.api('GET', '/api/channels/' + ch.id + '/ptz').then(function (r) {
-      if (!r.available) {
-        unusable = true;
-        $('#ptzPresets').textContent = '—';
-        var c0 = $('#ptzCount'); if (c0) c0.textContent = '';
-        if (saveBtnEl) saveBtnEl.disabled = true;
-        errEl.textContent = '该通道云台不可用：' + (r.reason || '设备不支持或未配置 ONVIF');
-        $$('#ptzPad [data-dir], .ptz-zoom [data-dir]').forEach(function (b) { b.disabled = true; });
-        return;
-      }
-      renderPresets(r.presets || []);
-    }).catch(function (e) {
-      unusable = true;
-      $('#ptzPresets').textContent = '—';
-      var c1 = $('#ptzCount'); if (c1) c1.textContent = '';
-      errEl.textContent = '读取云台能力失败：' + (e.message || '未知错误');
-    });
+    if (!ptzChannel()) return;
+    bindPtzPanel();
+    p.hidden = false;
+    if (btn) btn.classList.add('active');
+    ptzChId = 0;
+    ptzSyncTarget();
   }
 
   /** 把「是否播放」同步给后端，让它立即停/起 ffmpeg（localStorage 只管前端渲染） */
@@ -1054,7 +992,7 @@
         toast('操作失败：' + e.message);
       });
     });
-    $('#btnPtz').addEventListener('click', openPtzModal);
+    $('#btnPtz').addEventListener('click', function () { togglePtzPanel(); });
 
     $('#btnSound').addEventListener('click', function () {
       // 声音按需开：默认全静音，点开只放一路（选中那路，没选就给第一路）。

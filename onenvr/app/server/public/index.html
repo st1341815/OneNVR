@@ -143,6 +143,25 @@
     <div class="stage">
       <div class="viewer">
         <div class="grid layout-4" id="liveGrid"></div>
+        <!-- 云台面板：浮在画面右下角（半透明，不压暗视频）。工具栏「云台」开关，
+             作用对象 = 当前选中的那一路。只留方向 8 键 + 停止 + 变焦，没有预置位与说明文字。 -->
+        <div class="ptz-panel" id="ptzPanel" hidden>
+          <div class="ptz-pad" id="ptzPad">
+            <button type="button" data-dir="upleft" title="左上" aria-label="左上">&#8598;</button>
+            <button type="button" data-dir="up" title="上" aria-label="上">&#8593;</button>
+            <button type="button" data-dir="upright" title="右上" aria-label="右上">&#8599;</button>
+            <button type="button" data-dir="left" title="左" aria-label="左">&#8592;</button>
+            <button type="button" class="ptz-center" data-dir="stop" title="停止" aria-label="停止">停止</button>
+            <button type="button" data-dir="right" title="右" aria-label="右">&#8594;</button>
+            <button type="button" data-dir="downleft" title="左下" aria-label="左下">&#8601;</button>
+            <button type="button" data-dir="down" title="下" aria-label="下">&#8595;</button>
+            <button type="button" data-dir="downright" title="右下" aria-label="右下">&#8600;</button>
+          </div>
+          <div class="ptz-zoom">
+            <button type="button" data-dir="zoomin" title="放大" aria-label="放大">+</button>
+            <button type="button" data-dir="zoomout" title="缩小" aria-label="缩小">&minus;</button>
+          </div>
+        </div>
       </div>
 
       <div class="toolbar">

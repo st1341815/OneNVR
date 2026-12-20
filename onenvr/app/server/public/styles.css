@@ -225,6 +225,8 @@ main{height:calc(100% - 56px);position:relative}
   padding:10px;
   background:#06090d;
 }
+/* 云台面板以实况画面区为定位基准（右下角）。只限实况页，避免影响回放的绝对定位子元素 */
+#page-live .viewer{position:relative}
 .grid{
   height:100%;
   display:grid;
@@ -679,63 +681,45 @@ main{height:calc(100% - 56px);position:relative}
 .al-kinds{display:flex;flex-wrap:wrap;gap:10px 22px}
 
 /* ============ 云台控制 ============ */
-.ptz-wrap{display:flex;gap:22px;align-items:flex-start}
+/* 面板浮在实况画面右下角（.viewer 内的绝对定位），半透明 + 磨砂，不压暗视频：
+   外层只有一层很淡的底色，按钮自己也是半透明的，画面从按钮之间透出来。
+   控件只留方向 8 键 + 停止 + 变焦 ±（预置位/速度滑条/说明文字都已移除）。 */
+.ptz-panel{
+  /* 面板整块按 --ptz-key 等比缩放：改这一个数，按键、间距、字号、变焦条全跟着变 */
+  --ptz-key:60px;   /* 单个按键边长（桌面 60px = 2.1.26 的 30px 放大一倍） */
+  --ptz-gap:8px;    /* 按键间距 */
+  position:absolute;right:18px;bottom:18px;z-index:9;
+  display:flex;flex-direction:column;gap:var(--ptz-gap);
+  padding:10px;border-radius:18px;
+  background:rgba(6,10,16,.26);
+  border:1px solid rgba(255,255,255,.10);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  opacity:.86;transition:opacity .15s;
+}
+.ptz-panel:hover{opacity:1}
+.ptz-panel[hidden]{display:none}
 .ptz-pad{
-  display:grid;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,54px);gap:6px;
+  display:grid;
+  grid-template-columns:repeat(3,var(--ptz-key));
+  grid-template-rows:repeat(3,var(--ptz-key));
+  gap:var(--ptz-gap);
 }
-.ptz-pad button{
-  background:#16202c;border:1px solid #26374a;border-radius:6px;
-  color:#cfdcea;font-size:17px;line-height:1;cursor:pointer;
-  display:grid;place-items:center;user-select:none;touch-action:none;
+.ptz-pad button,.ptz-zoom button{
+  display:grid;place-items:center;
+  background:rgba(14,22,32,.42);
+  border:1px solid rgba(255,255,255,.14);
+  border-radius:calc(var(--ptz-key) * .17);
+  color:#e6f0fb;font:inherit;font-size:calc(var(--ptz-key) * .4);line-height:1;
+  text-shadow:0 1px 3px rgba(0,0,0,.85);
+  cursor:pointer;user-select:none;touch-action:none;
+  transition:background .12s,border-color .12s;
 }
-.ptz-pad button:hover{background:#1e2c3b;border-color:#38536f}
-.ptz-pad button:active{background:rgba(47,143,245,.28);border-color:var(--accent);color:#fff}
-.ptz-pad .ptz-center{
-  font-size:11px;letter-spacing:1px;color:#9fb0c2;
-}
-.ptz-side{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px}
-.ptz-zoom{display:flex;gap:8px}
-.ptz-zoom button{flex:1;height:38px;background:#16202c;border:1px solid #26374a;border-radius:6px;color:#cfdcea;cursor:pointer}
-.ptz-zoom button:hover{border-color:var(--accent)}
-.ptz-row{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--txt-2)}
-.ptz-row input[type=range]{flex:1;accent-color:var(--accent)}
-/* 预置位是唯一会「很多行」的字段，标签顶对齐，按钮区占满剩余宽度 */
-.ptz-row-presets{align-items:flex-start}
-.ptz-row-presets > span{padding-top:5px}
-.ptz-row-presets .ptz-presets{flex:1;min-width:0}
-/* 预置位：有的设备会把每个槽位都返回（见过一次 127 个，名称就是序号），
-   全平铺会把面板撑到屏幕外，所以固定高度 + 内部滚动，按钮也收紧一档。 */
-.ptz-presets{
-  display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;
-  max-height:122px;overflow-y:auto;padding-right:4px;
-  scrollbar-width:thin;
-}
-.ptz-presets::-webkit-scrollbar{width:8px}
-.ptz-presets::-webkit-scrollbar-thumb{background:#3b4d63;border-radius:4px}
-.ptz-presets button{
-  min-width:34px;height:26px;padding:0 8px;font-size:11.5px;
-  background:#16202c;border:1px solid #26374a;
-  border-radius:4px;color:#bed0e2;cursor:pointer;
-}
-.ptz-presets button:hover{border-color:var(--accent);color:#fff}
-/* 名称为空或等于序号 = 设备上没配置过的槽位，弱化，避免一屏全是数字 */
-.ptz-presets button.auto{color:#5f7288;border-color:#1e2a38}
-.ptz-presets button.auto:hover{color:#9fb0c2;border-color:#38536f}
-.ptz-presets button.ptz-home{color:#9fc4ec;border-color:#2b3d52}
-/* 「存点」：进入后点槽位是保存当前位置，按钮与槽位都要有明确的状态提示 */
-.ptz-savebtn{
-  flex:none;height:26px;padding:0 9px;margin-top:1px;
-  font-size:11.5px;background:#16202c;border:1px solid #26374a;
-  border-radius:4px;color:#9fc4ec;cursor:pointer;
-}
-.ptz-savebtn:hover{border-color:var(--accent);color:#fff}
-.ptz-savebtn.on{background:rgba(47,143,245,.22);border-color:var(--accent);color:#fff}
-.ptz-savebtn:disabled{opacity:.45;cursor:not-allowed}
-.ptz-presets.saving button{border-style:dashed;border-color:#3c5a78}
-.ptz-presets.saving button.auto{color:#7f95ad}
-.ptz-count{font-size:11px;color:var(--txt-3);margin-left:6px;font-weight:400}
-.ptz-tip{font-size:11.5px;color:var(--txt-3);line-height:1.6}
-.ptz-err{color:#f08a8d;font-size:12px;line-height:1.6}
+.ptz-pad button:hover,.ptz-zoom button:hover{background:rgba(47,143,245,.42);border-color:rgba(120,190,255,.6);color:#fff}
+.ptz-pad button:active,.ptz-zoom button:active{background:rgba(47,143,245,.72);border-color:var(--accent);color:#fff}
+.ptz-pad .ptz-center{font-size:calc(var(--ptz-key) * .27);color:#c3d3e4}
+.ptz-pad button:disabled,.ptz-zoom button:disabled{opacity:.32;cursor:not-allowed}
+.ptz-zoom{display:flex;gap:var(--ptz-gap)}
+.ptz-zoom button{flex:1;height:calc(var(--ptz-key) * .8);font-size:calc(var(--ptz-key) * .34)}
 
 @media (max-width:1180px){
   .form-grid{grid-template-columns:132px minmax(0,1fr);gap:14px 18px}
@@ -1219,9 +1203,8 @@ main{height:calc(100% - 56px);position:relative}
   .ev-list .ev-row-time .d{display:block;font-size:11px;color:var(--txt-3)}
   .ev-list .ev-row-time .t{font-variant-numeric:tabular-nums}
   .ev-list .row-act button{padding:2px 6px;font-size:11px}
-  .ptz-wrap{flex-direction:column;gap:14px}
-  .ptz-pad{grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,64px)}
-  .ptz-side{width:100%}
+  /* 云台面板：手机/平板只放大到 1.5 倍（44px），再大就挡住半个画面了 */
+  .ptz-panel{--ptz-key:44px;--ptz-gap:6px;right:10px;bottom:10px;padding:8px;border-radius:14px}
   /* 注意：多画面在手机上的堆叠规则写在 app-shell.css 的断点里 ——
      那份样式表在 styles.css 之后加载，.pb-surface.multi 的基础网格定义会盖掉这里 */
   main{

@@ -1417,6 +1417,52 @@ test('ui: 录像日报只在「配置 · 录像巡检」一处配置（告警通
   assert.ok(!alt.includes('saveDaily'), '告警通知页保存不应再顺带存日报');
 });
 
+test('ui: 云台是浮在实况画面上的常驻面板（不再是弹窗），只留方向 8 键 + 停止 + 变焦', () => {
+  const pub = path.join(__dirname, '..', 'onenvr/app/server/public');
+  const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(pub, 'styles.css'), 'utf8');
+
+  // 面板挂在实况舞台里（.viewer 内），默认收起，由工具栏「云台」开关
+  const live = html.slice(html.indexOf('<div class="viewer">'), html.indexOf('<div class="toolbar">'));
+  assert.ok(live.includes('id="ptzPanel"'), '云台面板应在实况 .viewer 内');
+  assert.ok(/id="ptzPanel"[^>]*hidden/.test(html), '云台面板默认应收起');
+  assert.ok(html.includes('id="btnPtz"'), '工具栏「云台」开关应在');
+
+  // 控件只剩 8 方向 + 停止 + 变焦 ±（预置位 / 速度滑条 / 说明文字已移除）
+  const dirs = [...live.matchAll(/data-dir="([a-z]+)"/g)].map(m => m[1]);
+  assert.deepStrictEqual(dirs.sort(),
+    ['down', 'downleft', 'downright', 'left', 'right', 'stop', 'up', 'upleft', 'upright', 'zoomin', 'zoomout'],
+    '面板控件应为 8 方向 + stop + zoomin/zoomout');
+  assert.ok(!live.includes('ptzSpeed') && !live.includes('ptzPresets') && !live.includes('ptz-tip'),
+    '预置位 / 速度滑条 / 说明文字都应已移除');
+
+  // 旧弹窗那条路彻底不存在了
+  assert.ok(!js.includes('openPtzModal'), 'openPtzModal 应已删除');
+  assert.ok(!js.includes('ptzSaveBtn') && !js.includes('setpreset'), '预置位存点逻辑应已删除');
+  assert.ok(js.includes('function togglePtzPanel'), '应有 togglePtzPanel');
+  assert.ok(js.includes('function ptzSyncTarget'), '应有 ptzSyncTarget（换通道重新校验可用性）');
+  assert.ok(/\$\('#btnPtz'\)\.addEventListener\('click', function \(\) \{ togglePtzPanel\(\); \}\)/.test(js),
+    '#btnPtz 应接到 togglePtzPanel');
+  // 面板跟着选中画面走：画面点击 / 左侧通道点击都要同步
+  assert.strictEqual((js.match(/ptzSyncTarget\(\);/g) || []).length >= 3, true,
+    'ptzSyncTarget 应在打开面板、切通道、点画面三处调用');
+  // 离开实况页要收起来
+  assert.ok(/name !== 'live' && typeof togglePtzPanel === 'function'\) togglePtzPanel\(false\)/.test(js),
+    'switchPage 离开实况页应收起云台面板');
+
+  // 样式：浮层绝对定位在实况画面右下角，半透明不压暗视频；定位基准只限实况页
+  assert.ok(css.includes('#page-live .viewer{position:relative}'), '定位基准应只限 #page-live .viewer');
+  assert.ok(/\.ptz-panel\{[^}]*position:absolute/.test(css), '.ptz-panel 应为绝对定位浮层');
+  assert.ok(/\.ptz-panel\{[^}]*backdrop-filter:blur/.test(css), '.ptz-panel 应带磨砂背景');
+  assert.ok(/\.ptz-panel\[hidden\]\{display:none\}/.test(css), '.ptz-panel[hidden] 应隐藏');
+  // 面板尺寸由 --ptz-key 等比驱动（2.1.26 起 60px，按键比首版 30px 放大一倍）
+  assert.ok(/\.ptz-panel\{[^}]*--ptz-key:60px/.test(css), '面板尺寸应由 --ptz-key:60px 驱动');
+  assert.ok(/\.ptz-pad\{[^}]*grid-template-columns:repeat\(3,var\(--ptz-key\)\)/.test(css),
+    '.ptz-pad 应按 --ptz-key 排布');
+  assert.ok(!css.includes('.ptz-wrap'), '旧弹窗布局样式 .ptz-wrap 应已删除');
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {
