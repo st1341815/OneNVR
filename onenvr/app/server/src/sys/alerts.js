@@ -13,7 +13,7 @@ const db = require('../db');
 const log = require('../util/log');
 const notify = require('./notify');
 
-const TYPES = ['motion', 'offline', 'online', 'stall', 'disk', 'ip-follow', 'archive'];
+const TYPES = ['motion', 'pet', 'offline', 'online', 'stall', 'disk', 'ip-follow', 'archive'];
 
 /** 通道显示名：'02 大门' */
 function chLabel(ch) {
@@ -53,6 +53,24 @@ function motion(cfg, ch, score, at) {
   record('motion', ch.id, detail, ts);
   log.info('移动侦测：' + label + ' ' + detail);
   return notify.pushEvent('motion', label, detail, ts, { channel: ch.idx });
+}
+
+/* ---------------- 宠物检测（猫 / 狗） ---------------- */
+
+/**
+ * 只记「出现了宠物」，不记次数/时长统计。
+ * @param {string} kind  'cat' / 'dog'
+ * @param {number} conf  置信度（0..1）
+ * @param {number} [at]  事件时间
+ */
+function pet(cfg, ch, kind, conf, at) {
+  const label = chLabel(ch);
+  const name = kind === 'cat' ? '猫' : (kind === 'dog' ? '狗' : '宠物');
+  const detail = '检测到' + name + '（置信度 ' + Math.round((Number(conf) || 0) * 100) + '%）';
+  const ts = Number.isFinite(at) && at > 0 ? at : Date.now();
+  record('pet', ch.id, detail, ts);
+  log.info('宠物检测：' + label + ' ' + detail);
+  return notify.pushEvent('pet', label, detail, ts, { channel: ch.idx });
 }
 
 /* ---------------- 通道在线状态 ---------------- */
@@ -238,5 +256,5 @@ function clear(before) {
 }
 
 module.exports = {
-  TYPES, chLabel, record, motion, markOnline, resetOnline, stall, disk, archive, list, summary, clear,
+  TYPES, chLabel, record, motion, pet, markOnline, resetOnline, stall, disk, archive, list, summary, clear,
 };

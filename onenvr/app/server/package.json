@@ -1,6 +1,6 @@
 {
   "name": "onenvr-core",
-  "version": "2.1.28",
+  "version": "2.1.29",
   "private": true,
   "description": "NVR 自研内核（MediaMTX + node:sqlite，零原生依赖）",
   "main": "src/index.js",

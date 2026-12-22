@@ -164,6 +164,13 @@ const MIGRATIONS = [
   INSERT INTO motion_spans (channel_id, start_ts, end_ts)
     SELECT channel_id, ts, ts FROM events WHERE type='motion' AND channel_id IS NOT NULL;
   `,
+
+  // v7：宠物检测（猫 / 狗）。只回答「画面里有没有宠物」，不做次数/时长统计：
+  // 命中写 events（type='pet'），录像复用 scheduler.noteMotion 的 hold 与 motion_spans。
+  // 模型与运行时都在包里（models/yolov8n.onnx + node_modules/onnxruntime-node）。
+  `
+  ALTER TABLE channels ADD COLUMN pet_detect INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 class Db {

@@ -112,6 +112,7 @@
       // 保存一次就把移动侦测静默关掉了
       motion: !!c.motion,
       motionSensitivity: c.motionSensitivity || 50,
+      petDetect: !!c.petDetect,
       onvifXaddr: c.onvifXaddr || '',
       manufacturer: c.manufacturer,
       model: c.model,

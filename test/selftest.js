@@ -1564,6 +1564,84 @@ test('ui: 云台是浮在实况画面上的常驻面板（不再是弹窗），�
   assert.ok(!css.includes('.ptz-wrap'), '旧弹窗布局样式 .ptz-wrap 应已删除');
 });
 
+/* ---------------------------------------------------------------- 宠物检测（2.1.29） */
+
+test('pet: 取流 path / 抽帧参数 / 宽松档阈值', () => {
+  const pet = require('../onenvr/app/server/src/media/pet');
+  // 和移动侦测同一套 path 规则：有子码流拉子码流，没有才拉主码流
+  assert.strictEqual(pet.pathOf({ idx: 1, sub_url: 'rtsp://x/s' }), 'ch01_sub');
+  assert.strictEqual(pet.pathOf({ idx: 3, sub_url: '' }), 'ch03');
+  assert.strictEqual(pet.urlOf({ mediamtx: { rtspPort: 8554 } }, { idx: 3, sub_url: '' }),
+    'rtsp://127.0.0.1:8554/ch03');
+
+  const args = pet.buildArgs('rtsp://127.0.0.1:8554/ch01_sub').join(' ');
+  assert.ok(args.includes('fps=1'), '1 fps 抽帧（宠物不会瞬移）');
+  assert.ok(args.includes('scale=640:640'), '缩放到模型输入 640×640');
+  assert.ok(args.includes('pad=640:640'), 'letterbox 补边，别拉伸变形');
+  assert.ok(args.includes('-f rawvideo') && args.includes('-pix_fmt rgb24'),
+    'ffmpeg 直接吐裸 rgb24 —— 不走 jpeg，省一个解码依赖');
+  assert.ok(!args.includes('mjpeg') && !args.includes('image2pipe'), '不该吐 jpeg 序列');
+
+  // 「不需要太精准」：阈值放最松的一档
+  assert.strictEqual(pet.CONF_MIN, 0.25, '置信度阈值 0.25（宽松）');
+  assert.strictEqual(pet.CONFIRM_HITS, 1, '单帧命中即算，不等连续确认');
+  assert.strictEqual(pet.EPISODE_GAP_MS, 20000, '静默 20 秒才算新的一次出现');
+  assert.strictEqual(pet.FRAME_BYTES, 640 * 640 * 3, '一帧 rgb24 的定长字节数');
+});
+
+test('pet: 静默 20 秒才算新的一次「出现」，每帧命中都回调（刷新录像 hold）', () => {
+  const pet = require('../onenvr/app/server/src/media/pet');
+  const seen = [];
+  pet.setHandler((ch, info) => seen.push(Object.assign({ idx: ch.idx }, info)));
+  const st = pet.__test.createState({ id: 1, idx: 1, name: '客厅' });
+
+  pet.__test.fire(st, { label: 'cat', conf: 0.9 });
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].newEpisode, true, '第一次命中 = 新的一段');
+  assert.strictEqual(seen[0].label, 'cat');
+  assert.strictEqual(st.hits, 1);
+
+  pet.__test.fire(st, { label: 'cat', conf: 0.8 });
+  assert.strictEqual(seen.length, 2, '每帧命中都要回调（index.js 靠它刷新录像 hold）');
+  assert.strictEqual(seen[1].newEpisode, false, '20 秒内不算新的一次');
+  assert.strictEqual(st.hits, 1, '次数不该涨');
+
+  // 手动把「上次命中」拨回 25 秒前 → 这次算新的一段
+  st.lastHit = Date.now() - 25000;
+  pet.__test.fire(st, { label: 'dog', conf: 0.7 });
+  assert.strictEqual(seen[2].newEpisode, true, '静默超过 20 秒算新的一次');
+  assert.strictEqual(seen[2].label, 'dog');
+  assert.strictEqual(st.hits, 2);
+  pet.setHandler(null);
+});
+
+test('pet: 真实模型能加载、空白帧不误报（依赖没准备则跳过）', async () => {
+  const pet = require('../onenvr/app/server/src/media/pet');
+  const model = path.join(__dirname, '../onenvr/app/server/models/yolov8n.onnx');
+  if (!fs.existsSync(model)) return;   // 依赖走 tools/prepare-pet.sh，没装就不测
+  const s = await pet.__test.ensureSession();
+  assert.ok(s, '模型应能加载：' + pet.modelError());
+  const blank = Buffer.alloc(pet.FRAME_BYTES, 128);
+  const r = await pet.__test.detect(blank);
+  assert.ok(r.conf < pet.CONF_MIN, '空白画面不该误报宠物（实测 ' + r.conf.toFixed(4) + '）');
+});
+
+test('db: v7 迁移（channels.pet_detect）+ 事件类型 pet 可查可统计', () => {
+  assert.ok(db.latestVersion >= 7);
+  const cols = db.get().all('PRAGMA table_info(channels)').map((r) => r.name);
+  assert.ok(cols.includes('pet_detect'), 'channels 缺少 pet_detect 列');
+
+  const alerts = require('../onenvr/app/server/src/sys/alerts');
+  assert.ok(alerts.TYPES.includes('pet'), '事件类型白名单要有 pet（否则 /api/events?type=pet 查不出来）');
+
+  alerts.pet({}, { id: 1, idx: 1, name: '客厅' }, 'cat', 0.9, Date.now());
+  const r = alerts.list({ from: Date.now() - 1000, to: Date.now() + 1000, type: 'pet' });
+  assert.strictEqual(r.total, 1);
+  assert.strictEqual(r.items[0].type, 'pet');
+  assert.ok(/猫/.test(r.items[0].detail), 'detail 里要写清是猫还是狗');
+  assert.strictEqual(alerts.summary(24).counts.pet, 1, 'summary 要统计到 pet');
+});
+
 /* ---------------------------------------------------------------- 收尾 */
 
 test('cleanup', () => {

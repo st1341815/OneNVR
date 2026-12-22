@@ -2,6 +2,39 @@
 
 > wangluonvr 1.0.0–1.0.7 的历史记录见 `../wangluonvr/CHANGELOG.md`（本应用的内核即由它合并而来）。
 
+## 2.1.29 — 宠物检测（猫 / 狗）：画面里出现就记一条事件 + 录一段
+
+**需求（2026-12-23）**：家里有猫狗，想知道它们什么时候出现过。**不需要精确统计，
+「能检测到宠物活动视频」就行** —— 于是阈值放最松、只回答「有没有」。
+
+**做法**：新模块 `src/media/pet.js`，和 `motion.js` 同一套骨架（ffmpeg 子进程 +
+`setHandler/sync/status` + 「静默切段」），只把「变化像素占比」换成「YOLOv8n 置信度」。
+
+| 层 | 改动 |
+|---|---|
+| `src/media/pet.js`（新） | 1 fps 拉子码流 → ffmpeg 直接吐 640×640 **rgb24 裸流**（不走 jpeg，省一个解码依赖）→ onnxruntime-node 跑 yolov8n.onnx → 取 COCO 15(cat)/16(dog) 最高置信度 → ≥0.25 算命中 → **静默 20 秒才算新的一次出现** |
+| `src/db.js` | v7：`channels` 加 `pet_detect` 列（默认 0） |
+| `src/sys/alerts.js` / `notify.js` | 事件类型加 `pet`（事件中心可筛、summary 可统计、推送文案「宠物检测」） |
+| `src/index.js` | 接线：命中 → `alerts.pet` + **`scheduler.noteMotion`** —— 事件录像 hold、`motion_spans`、回放「仅事件录像」筛选全部复用，**没建新表** |
+| `src/api/channels.js` | 通道字段 `petDetect` 读写 |
+| `src/api/events.js` | `/api/pet/status`（每路帧数 / 推理耗时 / 命中数 / 错误） |
+| `public/` | 通道编辑加「宠物检测」勾选框；事件中心加筛选项 + 概览卡 + 配色；告警设置加事件勾选 |
+| `build.sh` / `tools/prepare-pet.sh` | 校验并裁剪推理运行时（只留 linux/x64 三个文件，删掉 271MB CUDA）；模型 13MB |
+
+**为什么「宽松」不等于「乱报」**：阈值 0.25 + 单帧命中即算（motion 要 15 帧里 4 帧）。
+实测同一张 dog 图在 640/480/320/240 四档分辨率下置信度 0.93 / 0.93 / 0.92 / 0.92，
+非宠物画面（人+车）0.0005、空白帧 0.00001 —— 离误报还有两个数量级余量。
+
+**踩过的坑**：YOLOv8 输出 `[1,84,8400]` 的前 4 行是 `cx,cy,w,h`，**类别 0 在第 5 行**
+（通道偏移 = `cls + 4`）。直接拿 COCO 类号当行号会错位 4 类 —— dog 的 0.933 被读成 0.026，
+差点以为模型不行。
+
+**依赖（不入库）**：`tools/prepare-pet.sh` → `node_modules/onnxruntime-node`（47MB）
++ `models/yolov8n.onnx`（13MB）。fpk 体积 96MB → 约 130MB。
+
+**新增自检 4 条（47 → 51）**：pet 取流/抽帧/阈值常量；静默 20 秒分段；
+真实模型加载 + 空白帧不误报；db v7 + pet 事件可查可统计。
+
 ## 2.1.28 — 实况改走 WebRTC（WHEP）：延迟 3~5 秒 → 0.3~1 秒，HLS 保留兜底
 
 **现场（2026-12-20）**：云台「按了没反应」的根因是实况延迟 3~5 秒（分片 2s × 缓冲 1~2 个 + 切片延迟）。

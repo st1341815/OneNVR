@@ -33,6 +33,7 @@ const mediamtx = require('./media/mediamtx');
 const rtspProxy = require('./media/rtsp-proxy');
 const transcode = require('./media/transcode');
 const motion = require('./media/motion');
+const pet = require('./media/pet');
 const alerts = require('./sys/alerts');
 const offload = require('./sys/offload');
 const hlsProxy = require('./media/hls-proxy');
@@ -597,6 +598,36 @@ async function main() {
   const motionTimer = setInterval(syncMotion, 30000);
   motionTimer.unref();
 
+  /* ---------------- 宠物检测（猫 / 狗） ----------------
+   * 只回答「画面里有没有宠物」，不做次数/时长统计。
+   * 命中 → 记一条 pet 事件（静默 20 秒才算新的一次出现）+ 复用移动侦测那一套
+   * 事件录像 hold 与 motion_spans（回放「仅事件录像」筛选靠它）。
+   */
+  pet.setHandler((ch, info) => {
+    try {
+      if (info.newEpisode) alerts.pet(cfg, ch, info.label, info.conf, info.at);
+      scheduler.noteMotion(mediamtx.pathName(ch, 'main'), ch.id, info.at);
+      if (Date.now() - lastKick > 5000) {
+        lastKick = Date.now();
+        scheduler.evaluateRecord(cfg).catch(() => {});
+      }
+    } catch (e) {
+      log.warn('宠物检测处理失败：' + e.message);
+    }
+  });
+
+  const syncPet = () => {
+    try {
+      const rows = secret.decryptRows(db.get().all('SELECT * FROM channels'), cfg.credKeyFile);
+      pet.sync(cfg, rows);
+    } catch (e) {
+      log.warn('宠物检测同步失败：' + e.message);
+    }
+  };
+  syncPet();
+  const petTimer = setInterval(syncPet, 30000);
+  petTimer.unref();
+
   /* ---------------- 优雅退出 ---------------- */
   let shuttingDown = false;
   function shutdown(sig) {
@@ -606,10 +637,12 @@ async function main() {
     clearInterval(pollTimer);
     clearInterval(ipFollowTimer);
     clearInterval(motionTimer);
+    clearInterval(petTimer);
     scheduler.stop();
     offload.stop();
     monitorApi.stop();
     motion.stopAll();
+    pet.stopAll();
     // 先停 ffmpeg 再停引擎：转码进程推流依赖 MediaMTX，倒过来会留下孤儿进程
     transcode.stopAll();
     rtspProxy.stopAll();

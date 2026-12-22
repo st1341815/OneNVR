@@ -39,7 +39,7 @@
   var KIND_LABEL = { auto: '自动识别', dingtalk: '钉钉机器人', wecom: '企业微信机器人', feishu: '飞书机器人', generic: '通用 Webhook', email: '电子邮件 SMTP' };
   var EVENTS = [
     ['outage', '录像断流'], ['report', '录像日报'], ['upstream', '源端巡检'],
-    ['motion', '移动侦测'], ['offline', '通道离线'], ['online', '通道恢复'],
+    ['motion', '移动侦测'], ['pet', '宠物检测'], ['offline', '通道离线'], ['online', '通道恢复'],
     ['stall', '录像停滞'], ['disk', '存储告警'], ['ip-follow', 'IP 自动跟随'],
   ];
 

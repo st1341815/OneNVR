@@ -7,6 +7,10 @@ onenvr/*.fpk
 onenvr/app/server/media/ffmpeg
 onenvr/app/server/media/mediamtx
 
+# 宠物检测依赖（推理运行时 + 模型，不入库；tools/prepare-pet.sh 获取）
+onenvr/app/server/node_modules/
+onenvr/app/server/models/
+
 # 临时
 *.log
 __pycache__/

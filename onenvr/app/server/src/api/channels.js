@@ -93,6 +93,8 @@ function validate(body, existing, keyFile) {
     if (!Number.isFinite(n) || n < 1 || n > 100) e.motionSensitivity = '灵敏度需在 1-100 之间';
     else out.motion_sensitivity = n;
   }
+  // 宠物检测（猫/狗）：只回答「有没有」，命中记 events(type='pet') + 触发事件录像
+  if (body.petDetect !== undefined) out.pet_detect = body.petDetect ? 1 : 0;
   // ONVIF 设备服务地址：添加设备时一并存下，云台与二次读取都靠它
   if (body.onvifXaddr !== undefined) {
     const u = String(body.onvifXaddr || '').trim();
@@ -148,13 +150,14 @@ function insertChannel(d, v, cfg) {
   const now = Date.now();
   const r = d.run(
     `INSERT INTO channels (idx,name,protocol,main_url,sub_url,manufacturer,model,enabled,
-      record_mode,retention_days,audio,osd_name,note,created_at,updated_at,motion,motion_sensitivity,onvif_xaddr,device_uid)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      record_mode,retention_days,audio,osd_name,note,created_at,updated_at,motion,motion_sensitivity,onvif_xaddr,device_uid,pet_detect)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     v.idx, v.name, v.protocol || 'rtsp', v.main_url, v.sub_url || '',
     v.manufacturer || '', v.model || '', v.enabled === undefined ? 1 : v.enabled,
     v.record_mode || 'timed', v.retention_days || cfg.record.defaultRetentionDays,
     v.audio || 0, v.osd_name === undefined ? 1 : v.osd_name, v.note || '', now, now,
-    v.motion || 0, v.motion_sensitivity || 50, v.onvif_xaddr || '', v.device_uid || ''
+    v.motion || 0, v.motion_sensitivity || 50, v.onvif_xaddr || '', v.device_uid || '',
+    v.pet_detect || 0
   );
   // 0..6 = 周一…周日（前端画布顺序），调度器查库时把 JS getDay() 换算成这个顺序。
   for (let dow = 0; dow < 7; dow++) {
@@ -197,6 +200,7 @@ function rowToApi(r, states, keyFile) {
     osdName: !!r.osd_name,
     motion: !!r.motion,
     motionSensitivity: r.motion_sensitivity === undefined ? 50 : r.motion_sensitivity,
+    petDetect: !!r.pet_detect,
     onvifXaddr: r.onvif_xaddr || '',
     deviceUid: r.device_uid || '',
     ipFollowAt: r.ip_follow_at || 0,

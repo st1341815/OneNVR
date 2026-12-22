@@ -13,6 +13,7 @@ const log = require('../util/log');
 const alerts = require('../sys/alerts');
 const notify = require('../sys/notify');
 const motion = require('../media/motion');
+const pet = require('../media/pet');
 const access = require('../util/access');
 const { HttpError } = require('../util/http');
 const { requireAuth, requireRole } = require('./auth');
@@ -117,6 +118,19 @@ function routes(app, deps) {
       items,
       engine: { rtspPort: (cfg.mediamtx && cfg.mediamtx.rtspPort) || 8554 },
     };
+  });
+
+  /* ---------------- 宠物检测运行状态 ---------------- */
+
+  app.get('/api/pet/status', (ctx) => {
+    requireAuth(ctx);
+    const allowed = scopeIds(ctx.user);
+    let items = pet.status();
+    if (allowed !== null) {
+      const ids = new Set(allowed);
+      items = items.filter((x) => ids.has(x.channelId));
+    }
+    return { ok: true, items, confMin: pet.CONF_MIN, error: pet.modelError() };
   });
 }
 

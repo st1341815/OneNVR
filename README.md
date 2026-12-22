@@ -5,7 +5,7 @@
 自研 NVR 内核（Node.js ≥ 22.5，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR-RecordAlert（erm）」迁入的录像监控能力（断流巡检 / 每日日报 / 源端巡检 / 多渠道推送 / 配置备份）。
 
-- 应用名：`onenvr`　版本：`2.1.28`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
+- 应用名：`onenvr`　版本：`2.1.29`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
 - 后端：`onenvr/app/server/src`（纯 Node，无 `npm install`）
 - 前端：`onenvr/app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`onenvr/app/server/media/{ffmpeg,mediamtx}`（**不进仓库**，见下）
@@ -19,6 +19,9 @@
   局域网自动发现（网段扫描 / ONVIF 探测）、摄像机 IP 漂移自动跟随（IP follow）。
 - 7×24 定时录像与移动侦测事件录像，分段落盘 + `recordings` 索引表，
   存储配额 / 保留天数 / 写满策略（覆盖或停录）可配。
+- **宠物检测**：通道打开后 1 fps 抽帧跑 YOLOv8n（COCO 的 cat / dog 两类），
+  画面里出现猫或狗就记一条「宠物检测」事件并复用事件录像 —— 只回答「有没有」，
+  不做次数/时长统计（阈值 0.25 放得很松，宁多录不漏录）。
 - 多画面实时预览（WebRTC/HLS，低延迟，内嵌播放器）、多路同屏时间轴回放、
   按时间裁剪导出（录制片段直出 MP4）。
 - **录像归档**：封口的分段后台拷到局域网挂载目录（SMB/NFS），本地只留热缓冲
@@ -84,6 +87,17 @@ cd onenvr/app/server/media
 chmod 755 ffmpeg mediamtx
 sha256sum -c mediamtx.sha256   # 必须匹配
 ```
+
+### 宠物检测依赖（同样不进仓库）
+
+`node_modules/onnxruntime-node`（裁剪版 ≈47 MB，只留 linux/x64 三个文件，**没有** 271 MB 的 CUDA 库）
+与 `models/yolov8n.onnx`（≈13 MB）也被 `.gitignore` 排除。一条命令备齐：
+
+```bash
+bash tools/prepare-pet.sh    # npm 拉 onnxruntime-node → 裁剪 → 下模型
+```
+
+缺这两个也能构建、能录像 —— 只是宠物检测功能不可用（`build.sh` 会打一条 ⚠ 提示）。
 
 ### fnpack 踩过的坑（改包结构时别再犯）
 

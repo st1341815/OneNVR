@@ -2503,7 +2503,7 @@
   }
 
   function evTypeLabel(t) {
-    return ({ motion: '移动侦测', offline: '通道离线', online: '通道恢复', stall: '录像停滞', disk: '存储告警', 'ip-follow': 'IP 自动跟随', archive: '归档告警' })[t] || t;
+    return ({ motion: '移动侦测', pet: '宠物检测', offline: '通道离线', online: '通道恢复', stall: '录像停滞', disk: '存储告警', 'ip-follow': 'IP 自动跟随', archive: '归档告警' })[t] || t;
   }
 
   function fillEvChannels() {
@@ -2520,6 +2520,7 @@
     var c = (s && s.counts) || {};
     var cards = [
       { k: 'motion', t: '移动侦测' },
+      { k: 'pet', t: '宠物检测' },
       { k: 'offline', t: '通道离线' },
       { k: 'online', t: '通道恢复' },
       { k: 'stall', t: '录像停滞' },
@@ -3664,6 +3665,11 @@
         '<span class="tip">1-100</span></span>' +
         '</div>' +
 
+      '<label class="rec-only">宠物检测</label><div class="mv-line rec-only">' +
+        '<label class="chk"><input type="checkbox" id="mPet"' +
+        (c.petDetect ? ' checked' : '') + '> 画面里出现猫 / 狗时记一条事件并录一段</label>' +
+        '</div>' +
+
       '</div></div>';
 
     openModal(isNew ? '添加摄像机' : '编辑摄像机 ' + pad2(c.no || c.id), body,
@@ -3930,7 +3936,8 @@
         retentionDays: parseInt($('#mDays').value, 10) || 30,
         enabled: $('#mEnabled').checked,
         motion: $('#mMotion').checked,
-        motionSensitivity: parseInt($('#mMotionSens').value, 10) || 50
+        motionSensitivity: parseInt($('#mMotionSens').value, 10) || 50,
+        petDetect: $('#mPet').checked
       };
       // ONVIF 设备服务地址一并存下：云台控制和后续二次读取都靠它
       if ($('#mProto').value === 'onvif') {

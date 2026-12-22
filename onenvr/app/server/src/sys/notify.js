@@ -40,7 +40,7 @@ const KIND_NAMES = {
 const DEFAULTS = {
   enabled: false,
   events: {
-    motion: true, offline: true, online: true, stall: true, disk: true, 'ip-follow': true,
+    motion: true, pet: true, offline: true, online: true, stall: true, disk: true, 'ip-follow': true,
     outage: true, upstream: true, report: true, test: true, archive: true,
   },
   minIntervalSec: 60,       // 同类事件最小间隔，防刷屏
@@ -51,6 +51,7 @@ const DEFAULTS = {
 
 const KIND_LABEL = {
   motion: '移动侦测',
+  pet: '宠物检测',
   offline: '通道离线',
   online: '通道恢复',
   stall: '录像停滞',

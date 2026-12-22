@@ -20,6 +20,8 @@ chmod 755 "$PKG"/cmd/*
 # 二进制必须保持可执行，别被下面的 644 一刀切掉
 find "$PKG" -type f ! -path "$PKG/cmd/*" -exec chmod 644 {} +
 chmod 755 "$PKG"/app/server/media/ffmpeg "$PKG"/app/server/media/mediamtx 2>/dev/null || true
+# 推理运行时（宠物检测）：.node 要被 dlopen，可执行位补回来（上面 644 一刀切会掉）
+chmod 755 "$PKG"/app/server/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node 2>/dev/null || true
 
 echo "[3/6] 校验运行时二进制（ffmpeg / mediamtx）"
 MEDIA="$PKG/app/server/media"
@@ -34,6 +36,16 @@ if ! (cd "$MEDIA" && sha256sum -c mediamtx.sha256 >/dev/null 2>&1); then
     echo "mediamtx 校验和不匹配（$MEDIA/mediamtx.sha256）" >&2; exit 1
 fi
 echo "   ok  $(du -h "$MEDIA/ffmpeg" | cut -f1) ffmpeg · $(du -h "$MEDIA/mediamtx" | cut -f1) mediamtx（sha256 已核对）"
+
+# 宠物检测依赖（可选功能：缺了只是「宠物检测不可用」，不拦构建）
+PETORT="$PKG/app/server/node_modules/onnxruntime-node/bin/napi-v6/linux/x64"
+PETMDL="$PKG/app/server/models/yolov8n.onnx"
+if [ -f "$PETORT/onnxruntime_binding.node" ] && [ -f "$PETORT/libonnxruntime.so.1" ] && [ -s "$PETMDL" ]; then
+    echo "   ok  宠物检测：$(du -h "$PETMDL" | cut -f1) 模型 · $(du -sh "$PKG/app/server/node_modules" | cut -f1) 推理运行时"
+else
+    echo "   ⚠ 宠物检测依赖缺失（缺 $PETMDL 或 $PETORT）—— 不影响录像，只是宠物检测不可用"
+    echo "     补法：bash tools/prepare-pet.sh"
+fi
 
 echo "[4/6] 校验 manifest"
 grep -q '^\[' "$PKG/manifest" && { echo "manifest 里出现 [section]，飞牛不认" >&2; exit 1; }

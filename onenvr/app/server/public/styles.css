@@ -660,6 +660,7 @@ main{height:calc(100% - 56px);position:relative}
 .ev-card b{font-size:22px;font-weight:600;color:#e6eef8;font-variant-numeric:tabular-nums}
 .ev-card span{font-size:11.5px;color:var(--txt-3)}
 .ev-card.motion b{color:var(--seg-motion)}
+.ev-card.pet b{color:#7fd1c8}
 .ev-card.offline b{color:var(--seg-alarm)}
 .ev-card.stall b{color:#c48cf0}
 .ev-card.disk b{color:#f0c24a}
@@ -669,6 +670,7 @@ main{height:calc(100% - 56px);position:relative}
   border:1px solid transparent;white-space:nowrap;
 }
 .ev-type.motion{color:#f3b95e;border-color:rgba(231,154,43,.45);background:rgba(231,154,43,.12)}
+.ev-type.pet{color:#7fd1c8;border-color:rgba(127,209,200,.45);background:rgba(127,209,200,.12)}
 .ev-type.offline{color:#f08a8d;border-color:rgba(217,74,78,.45);background:rgba(217,74,78,.12)}
 .ev-type.online{color:#6fd39a;border-color:rgba(60,180,120,.45);background:rgba(60,180,120,.12)}
 .ev-type.stall{color:#b98ce8;border-color:rgba(150,100,220,.45);background:rgba(150,100,220,.12)}
