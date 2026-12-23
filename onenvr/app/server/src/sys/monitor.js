@@ -56,6 +56,20 @@ const DAILY_ITEMS = [
 const DAILY_ITEM_KEYS = DAILY_ITEMS.map((x) => x[0]);
 const ABNORMAL_RATE = 0.98;   // 在线率低于 98% 记为异常通道
 
+/* 【2.1.30】日报没发出去时的重试节奏。
+ * 之前只有一个分支：「明天同一时间会再试」—— 文案是错的，实际每 20 秒一轮就重试，
+ * 而且「推送总开关关着 / 没有启用通道」这类配置原因永远不会成功 → 日志被刷爆
+ * （2026-12-17 一天刷了 800 条 WARN）。现在分两类：
+ *   - 通道失败（网络 / 平台限流）：下一轮（约 20 秒）重试，连续失败 2 次后拉长到 10 分钟；
+ *   - 配置原因（skipped）：静默 5 分钟再试一次（用户改好配置能很快补发），同一原因一天只记一条日志。 */
+const DAILY_RETRY_MS = 20 * 1000;
+const DAILY_RETRY_SLOW_MS = 10 * 60 * 1000;
+const DAILY_SKIP_RETRY_MS = 5 * 60 * 1000;
+const DAILY_SKIP_TEXT = {
+  disabled: '告警通知总开关是关的',
+  'no-channel': '没有启用的推送通道',
+};
+
 /** 归一化日报内容项：只认白名单、去重、按 DAILY_ITEMS 顺序排；不是数组 → null */
 function normalizeDailyItems(list) {
   if (!Array.isArray(list)) return null;
@@ -179,6 +193,9 @@ function readState() {
     outages: {},        // channelId -> { since, lastPushAt }
     lastScanAt: 0,
     lastDailyDate: '',  // 已推送日报对应的「被统计日」
+    dailyRetryAt: 0,    // 【2.1.30】下一次允许重试日报的时间戳（失败退避）
+    dailyFailN: 0,      // 连续通道失败次数（≥2 拉长到 10 分钟一次）
+    dailySkipKey: '',   // 「被统计日|skipped」：同一个配置原因只记一条日志
     lastError: '',
     upstream: null,
   }, s);
@@ -462,6 +479,7 @@ function buildDailyReport(now, opts) {
 
 function isDailyDue(cfg, st, now) {
   if (!cfg.daily.enabled) return false;
+  if (now < (st.dailyRetryAt || 0)) return false;   // 上一轮失败了，还在退避期里
   const [hh, mm] = String(cfg.daily.time || '08:00').split(':').map(Number);
   const d = new Date(now);
   const dueAt = new Date(now);
@@ -485,9 +503,30 @@ async function runDaily(deps, opts) {
   if (!o.manual) {
     if (r.ok) {
       st.lastDailyDate = rep.date;
+      st.dailyRetryAt = 0;
+      st.dailyFailN = 0;
+      st.dailySkipKey = '';
+      writeState(st);
+    } else if (r.skipped) {
+      // 配置 / 环境原因（推送总开关关着、没有启用通道）：重试也不会成功，只能把日志刷爆。
+      // 静默 5 分钟再试一次（改好配置后能很快补发），同一原因一天只记一条日志。
+      const key = rep.date + '|' + r.skipped;
+      st.dailyRetryAt = now + DAILY_SKIP_RETRY_MS;
+      if (st.dailySkipKey !== key) {
+        st.dailySkipKey = key;
+        log.warn('录像日报未发出（' + (DAILY_SKIP_TEXT[r.skipped] || r.skipped) + '）—— 每 ' +
+          Math.round(DAILY_SKIP_RETRY_MS / 60000) + ' 分钟静默重试，改好配置也会补发');
+      }
       writeState(st);
     } else {
-      log.warn('录像日报推送未成功（' + (r.skipped || '全部通道失败') + '），明天同一时间会再试');
+      // 通道全失败（网络 / 平台限流）：下一轮巡检（约 20 秒）就重试，连续失败 2 次后拉长到 10 分钟
+      st.dailyFailN = (st.dailyFailN || 0) + 1;
+      const slow = st.dailyFailN >= 2;
+      st.dailyRetryAt = now + (slow ? DAILY_RETRY_SLOW_MS : DAILY_RETRY_MS);
+      const first = (r.results || []).find((x) => !x.ok);
+      log.warn('录像日报推送未成功（' + ((first && first.error) || '全部通道失败') + '），' +
+        (slow ? Math.round(DAILY_RETRY_SLOW_MS / 60000) + ' 分钟后' : '下一轮巡检') + '会再试');
+      writeState(st);
     }
   }
   return { ok: !!r.ok, manual: !!o.manual, date: rep.date, title: rep.title, text: rep.text, push: r };
@@ -570,6 +609,8 @@ function toPublic() {
     state: {
       lastScanAt: st.lastScanAt || 0,
       lastDailyDate: st.lastDailyDate || '',
+      dailyRetryAt: st.dailyRetryAt || 0,
+      dailyFailN: st.dailyFailN || 0,
       outages: st.outages || {},
       upstream: st.upstream || null,
     },
@@ -581,6 +622,7 @@ function toPublic() {
 
 module.exports = {
   CFG_KEY, STATE_KEY, DEFAULTS, DAILY_ITEMS, DAILY_ITEM_KEYS, normalizeDailyItems,
+  DAILY_RETRY_MS, DAILY_RETRY_SLOW_MS, DAILY_SKIP_RETRY_MS,
   readConfig, validate, readState, writeState,
   overview, outages, findOutages, scan, buildDailyReport, runDaily, isDailyDue,
   tick, start, stop, toPublic,

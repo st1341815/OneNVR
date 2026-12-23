@@ -665,6 +665,10 @@
     paintDailyCard();
 
     $('#monSaveCfg').addEventListener('click', function () {
+      // 【2.1.30】页头「保存」也把日报卡一起存掉 —— 2.1.21 之后这里只提交巡检配置，
+      // 用户改完推送时间点这颗按钮会 toast「已保存」但 daily 被静默丢弃（线上踩过：设 8:25 一直 8:00 发）
+      var dly = readDaily();
+      if (!dly.time) { toast('请先选好日报推送时间', true); return; }
       var patch = {
         enabled: $('#monEnabled').checked,
         thresholdMin: Number($('#monThreshold').value),
@@ -672,10 +676,11 @@
         alertRepeatMin: Number($('#monRepeat').value),
         outageFloorMin: $('#monFloor').value === '' ? undefined : Number($('#monFloor').value),
         motionSkip: $('#monMotionSkip').checked,
+        daily: dly,
       };
       api('PUT', '/api/monitor/config', patch).then(function (r) {
         S.cfg = r;
-        toast('巡检配置已保存');
+        toast('巡检与日报配置已保存');
         $('#monCfgOut').textContent = '已保存：阈值 ' + r.config.thresholdMin + ' 分钟 · 巡检每 ' + r.config.scanIntervalSec +
           ' 秒 · 日报 ' + (r.config.daily.enabled ? r.config.daily.time : '关闭');
       }).catch(function (e) { toast('保存失败：' + e.message, true); });
@@ -975,7 +980,7 @@
       fieldToggle('nfDailyOn', '启用录像日报', dq.enabled) +
       '<div class="mon-field"><label for="nfDailyTime">推送时间（每天，HH:MM）</label>' +
       '<div class="mon-timepick"><input type="time" id="nfDailyTime" value="' + esc(dq.time) + '" step="60"></div>' +
-      '<span class="hint">到点后的第一轮巡检发出；当天只发一次，发失败下一轮重试</span></div>' +
+      '<span class="hint">到点后的第一轮巡检发出；当天只发一次，通道失败下一轮重试（连续失败改成 10 分钟一次）；改完记得保存</span></div>' +
       '</div>' +
       '<div class="mon-form" style="margin-top:10px"><div class="mon-field"><label>推送内容（可多选，至少一项）</label>' +
       '<div class="mon-actions" id="nfDailyItems" style="margin-top:0">' +

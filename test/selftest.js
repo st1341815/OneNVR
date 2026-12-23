@@ -530,6 +530,44 @@ test('monitor: 每日日报（昨天统计 + 到期判断 + 手动发）', async
   await new Promise((res) => cap.srv.close(res));
 });
 
+test('monitor: 日报失败退避（配置原因不刷日志 / 通道失败拉长间隔）', async () => {
+  const t0 = new Date(2026, 2, 10, 8, 0, 5).getTime();
+
+  // ① 配置原因（推送总开关关着）→ skipped=disabled：不写 lastDailyDate，写退避，同一原因一天只记一条日志
+  notify.validateAll({ enabled: false });
+  monitor.validate({ daily: { enabled: true, time: '08:00' } });
+  db.get().run('DELETE FROM settings WHERE key=?', 'monitor.state');
+  const a1 = await monitor.runDaily({}, { now: t0 });
+  assert.strictEqual(a1.ok, false);
+  assert.strictEqual(a1.push.skipped, 'disabled');
+  let st = monitor.readState();
+  assert.strictEqual(st.lastDailyDate, '', '没发出去就不该记 lastDailyDate');
+  assert.strictEqual(st.dailySkipKey, monitor.buildDailyReport(t0).date + '|disabled');
+  assert.strictEqual(st.dailyRetryAt, t0 + monitor.DAILY_SKIP_RETRY_MS, '配置原因应 5 分钟静默重试');
+  // 退避期内 isDailyDue 为 false（不再每 20 秒重建一次报表）
+  assert.strictEqual(monitor.isDailyDue(monitor.readConfig(), st, t0 + 60 * 1000), false);
+  assert.strictEqual(monitor.isDailyDue(monitor.readConfig(), st, st.dailyRetryAt), true);
+
+  // ② 有通道但都发不出去（端口 1 直接 ECONNREFUSED）→ 下一轮（20 秒）重试；连续失败 2 次后拉长到 10 分钟
+  notify.validateAll({ enabled: true, channels: [{ id: 'dead', kind: 'generic', url: 'http://127.0.0.1:1/dead', enabled: true }] });
+  db.get().run('DELETE FROM settings WHERE key=?', 'monitor.state');
+  const b1 = await monitor.runDaily({}, { now: t0 });
+  assert.strictEqual(b1.ok, false);
+  assert.strictEqual(b1.push.skipped, undefined, '通道失败不是 skipped');
+  st = monitor.readState();
+  assert.strictEqual(st.dailyFailN, 1);
+  assert.strictEqual(st.dailyRetryAt, t0 + monitor.DAILY_RETRY_MS, '首次失败：下一轮巡检就重试');
+  assert.strictEqual(monitor.isDailyDue(monitor.readConfig(), st, t0 + 1000), false);
+  const b2 = await monitor.runDaily({}, { now: t0 + monitor.DAILY_RETRY_MS });
+  assert.strictEqual(b2.ok, false);
+  st = monitor.readState();
+  assert.strictEqual(st.dailyFailN, 2);
+  assert.strictEqual(st.dailyRetryAt, t0 + monitor.DAILY_RETRY_MS + monitor.DAILY_RETRY_SLOW_MS,
+    '连续失败 2 次后拉长到 10 分钟一次');
+
+  notify.validateAll({ enabled: false });
+});
+
 test('monitor: 录像日报内容项（daily.items 按选择生成 + 校验）', () => {
   // 非法 / 空选择被拒
   assert.strictEqual(monitor.validate({ daily: { items: 'summary' } }).ok, false);
@@ -1509,8 +1547,8 @@ test('ui: 录像日报只在「配置 · 录像巡检」一处配置（告警通
   assert.ok(!src.includes("'启用每日日报'"), '巡检页旧的「启用每日日报」应已删除');
   assert.ok(!src.includes("'日报推送时间（HH:MM）'"), '巡检页旧的「日报推送时间」应已删除');
   assert.ok(!mon.includes("monDailyOn") && !mon.includes("monDailyTime"), '巡检页不应再有 monDaily* 控件');
-  // 巡检页的「保存」不再连带写 daily（存量值由 validate 的 clone 保留）
-  assert.ok(!/patch\s*=\s*\{[^}]*daily:/.test(mon), '巡检页保存不应带 daily');
+  // 【2.1.30】巡检页的「保存」也要带上 daily —— 之前不提交，改完推送时间点页头「保存」会静默丢失
+  assert.ok(/patch\s*=\s*\{[^}]*daily:/.test(mon), '巡检页保存应带 daily（否则改完时间点了「保存」不生效）');
 
   // 告警通知页：不再渲染日报卡、不绑日报事件、保存时不顺带存日报
   assert.ok(!alt.includes('dailyCardHtml'), '告警通知页不应再有录像日报卡');
