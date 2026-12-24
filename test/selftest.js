@@ -1143,6 +1143,17 @@ test('scheduler: 事件时段的空白预录段自动删，事件段（含触发
   }
 });
 
+test('scheduler: 兜底时长估算按 2Mbps 换算（2.1.31：多除一次 1000 → 恒 10 秒）', () => {
+  const scheduler = require('../onenvr/app/server/src/scheduler');
+  // 2 Mbps = 262144 B/s → 30 MB ≈ 120 秒、5 MB ≈ 20 秒
+  assert.strictEqual(scheduler.estimateDur(30 * 1024 * 1024), 120, '30MB 按 2Mbps 应是 120 秒');
+  assert.strictEqual(scheduler.estimateDur(5 * 1024 * 1024), 20, '5MB 按 2Mbps 应是 20 秒');
+  assert.strictEqual(scheduler.estimateDur(1000), 10, '不足 10 秒一律按 10 秒兜底');
+  // 回归：旧实现 size/(B/s)/1000 结果是千秒 → Math.max(10, 0) 恒 10，
+  // 正在写入的段（fmp4 还没落 moov）在索引里只占 10 秒 → 今天窗口在线率被低估
+  assert.ok(scheduler.estimateDur(30 * 1024 * 1024) > 10, '不能恒等于 10 秒下限');
+});
+
 test('mediamtx: 路径重建时 record 听调度器的（motion 模式不能自己写 true，否则一路长录）', () => {
   const mt = require('../onenvr/app/server/src/media/mediamtx');
   const cfg = {

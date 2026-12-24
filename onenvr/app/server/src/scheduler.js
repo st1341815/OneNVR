@@ -483,8 +483,15 @@ function checkStalls(cfg) {
  */
 const FALLBACK_BPS = 2 * 1024 * 1024;   // 读不到真实时长时按 2Mbps 兜底估算
 
+/**
+ * 兜底时长（秒）= 字节数 ÷ 每秒字节数。2 Mbps = 262144 B/s。
+ * 【2.1.31】旧实现写成 `sizeBytes / (FALLBACK_BPS / 8) / 1000` —— 前面算出来已经是**秒**，
+ * 再除 1000 变成千秒，于是除 2.6 GB 以上的巨型文件外结果恒为下限 10 秒：
+ * 正在写入的段（fmp4 还没落 moov，realDur 返回 null）在索引里一律只占 10 秒，
+ * 今天窗口的在线时长被低估、断流清单里多出一条假的「仍在断流」。
+ */
 function estimateDur(sizeBytes) {
-  return Math.max(10, Math.round(sizeBytes / (FALLBACK_BPS / 8) / 1000));
+  return Math.max(10, Math.round(sizeBytes / (FALLBACK_BPS / 8)));
 }
 
 /** 真实时长优先；正在录制中的段还没有 moov，只能先估算，等写完下一轮再校正 */
@@ -964,6 +971,8 @@ module.exports = {
   getHealth, cleanupJunk, maintain,
   noteMotion, isMotionHold, MOTION_HOLD_MS,
   isIdlePreRoll, inMotionHours, isPreRollChannel,
+  // 兜底时长估算（纯函数，2.1.31 修单位后导出便于单测）
+  estimateDur,
   // 自动校时（导出纯函数与巡检，便于单测/手动触发）
   autoSyncDeviceTime, timeSyncNeeded, timeSyncCooling, timeSyncCreds, resetTimeSyncState,
 };

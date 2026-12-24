@@ -5,7 +5,7 @@
 自研 NVR 内核（Node.js ≥ 22.5，零 npm 依赖，内置 `node:sqlite`）＋ 从
 「EasyNVR-RecordAlert（erm）」迁入的录像监控能力（断流巡检 / 每日日报 / 源端巡检 / 多渠道推送 / 配置备份）。
 
-- 应用名：`onenvr`　版本：`2.1.30`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
+- 应用名：`onenvr`　版本：`2.1.31`　开发者：**uncle13**（<https://github.com/st1341815/OneNVR>）
 - 后端：`onenvr/app/server/src`（纯 Node，无 `npm install`）
 - 前端：`onenvr/app/server/public`（无构建步骤，直接改）
 - 运行时二进制：`onenvr/app/server/media/{ffmpeg,mediamtx}`（**不进仓库**，见下）
@@ -131,7 +131,7 @@ onenvr/                  ← fnpack 打包源目录
     util/                http、log、smtp、s3（SigV4）、tar、secret、recovery、tls、jwt …
   app/server/public/     前端（index.html + app.js + monitor.js + CSS，无构建）
   app/server/tools/      init-admin.js、migrate-easynvr.js
-test/selftest.js         node --test 自检（43 项）
+test/selftest.js         node --test 自检（53 项）
 tools/                   旧 EasyNVR 录像迁移脚本（python3）
 build.sh                 一键构建 .fpk
 ```
@@ -142,7 +142,7 @@ build.sh                 一键构建 .fpk
 node --test test/selftest.js
 ```
 
-43 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / **断流清单不看录像模式** / 热力图）、
+53 项覆盖：stats（区间合并 / 四档区间 / KPI / 断流清单 48h 滚动窗 / 分档边界 / **断流清单不看录像模式** / 热力图）、
 notify（平台识别与请求体、旧单 Webhook 迁移、多通道推送、留空密钥保持）、
 smtp（RFC 2047 主题 + base64 正文、与假服务器完整对话）、
 upstream（deadline 单独判、地址规整、状态机）、
